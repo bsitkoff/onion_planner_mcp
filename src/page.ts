@@ -3,6 +3,7 @@ import path from "node:path";
 import os from "node:os";
 import { createHash } from "node:crypto";
 import { spawn, execFile } from "node:child_process";
+import { withPageLock } from "./lock.js";
 import { resolvePageRel, requireChapterRel, locationGateRetired } from "./paths.js";
 import {
   parseRegions,
@@ -647,7 +648,11 @@ export interface ICloudOps {
   waitMs?: number;
 }
 
-export type WriteUnderlayDeps = ResolveImagesDeps & { icloud?: ICloudOps };
+export type WriteUnderlayDeps = ResolveImagesDeps & {
+  icloud?: ICloudOps;
+  /** How long to wait for another writer to finish with this page. */
+  lockWaitMs?: number;
+};
 
 /**
  * Decode, validate and size each region's images for the page's `media/ai/` folder,
@@ -1473,7 +1478,9 @@ export async function writeUnderlay(
     }
   }
 
-  let svg: string;
+  // Raw svg: the document itself. Structured regions: the fresh regions, merged below.
+  let fresh: string;
+  const size = pageSize(manifest, await readIfExists(path.join(abs, "template.svg")));
   let warnings: string[] = [];
   let warningDetails: WarningDetail[] = [];
   let media: FileWrite[] = [];
@@ -1481,13 +1488,11 @@ export async function writeUnderlay(
     if (opts.merge) {
       throw new Error("`merge` is only supported with structured `regions`, not raw `svg`.");
     }
-    const templateSvg = await readIfExists(path.join(abs, "template.svg"));
-    const size = pageSize(manifest, templateSvg);
     // A nested <svg> can't be positioned by the app renderer — rewrite it (never the
     // document's own root) to the equivalent <g transform> (#64).
     const unwrapped = unwrapNestedSvg(opts.svg.trim(), { skipRoot: true });
-    svg = unwrapped.svg + "\n";
-    const rawWarnings = rawSvgWarnings(svg, size);
+    fresh = unwrapped.svg + "\n";
+    const rawWarnings = rawSvgWarnings(fresh, size);
     warnings = rawWarnings.warnings;
     warningDetails = rawWarnings.warningDetails;
     if (unwrapped.count > 0) {
@@ -1497,7 +1502,7 @@ export async function writeUnderlay(
       warnings.push(message);
       warningDetails.push({ code: "nested_svg_unwrapped", severity: "info", message });
     }
-    const rawBytes = Buffer.byteLength(svg);
+    const rawBytes = Buffer.byteLength(fresh);
     if (rawBytes > WARN_RAW_SVG_BYTES) {
       const message =
         `raw svg is ${Math.round(rawBytes / 1024)}KB — far larger than a composed underlay ` +
@@ -1511,11 +1516,10 @@ export async function writeUnderlay(
     // and fills each image's href, ahead of composeAiSvg.
     const templateSvg = await readIfExists(path.join(abs, "template.svg"));
     const regions = templateSvg ? parseRegions(templateSvg, manifest.template) : [];
-    // Read the ai.svg a merge builds on FIRST — before any image work — so an
-    // unreadable / iCloud-dataless file refuses the whole write instead of dropping regions (#60).
-    const existingAi = opts.merge
-      ? await readLayerForMerge(path.join(abs, "ai.svg"), deps.icloud)
-      : null;
+    // Look at the ai.svg a merge builds on FIRST — before any image work — so an unreadable /
+    // iCloud-dataless file refuses the whole write instead of dropping regions (#60), and any
+    // iCloud download happens before the page is locked. The merge itself reads it again.
+    if (opts.merge) await readLayerForMerge(path.join(abs, "ai.svg"), deps.icloud);
     // `habits: true` → the library's `settings.json → underlayHabits` (#50), resolved here
     // so composeAiSvg stays pure. No configured habits is a caller error, not an empty block.
     for (const r of opts.regions) {
@@ -1539,13 +1543,28 @@ export async function writeUnderlay(
       templateSvg ? paperColorOf(templateSvg) : PAPER_COLOR,
     );
     media = imageResult.media;
-    const size = pageSize(manifest, templateSvg);
     const themeInput = await resolveThemeInput(abs, templateSvg, opts);
     const composed = composeAiSvg(size, opts.regions, regions, themeInput, manifest.template);
     warnings = [...composed.warnings, ...imageResult.warnings];
     warningDetails = [...composed.warningDetails, ...imageResult.warningDetails];
+    fresh = composed.svg;
+  } else {
+    throw new Error("writeUnderlay requires either `svg` or `regions`.");
+  }
+
+  const resolvedFiles = new Set<string>();
+  for (const r of opts.regions ?? []) {
+    for (const im of r.images ?? []) {
+      if (im.href) resolvedFiles.add(im.href.replace(/^media\/ai\//, ""));
+    }
+  }
+
+  /** Build the final document on the page as it is now, and (unless a dry run) commit it. */
+  const finish = async (): Promise<WriteResult> => {
+    let svg = fresh;
     if (opts.merge) {
-      const merged = mergeRegions(existingAi, composed.svg, size);
+      const existingAi = await readLayerForMerge(path.join(abs, "ai.svg"), deps.icloud);
+      const merged = mergeRegions(existingAi, fresh, size);
       svg = merged.svg;
       if (merged.discardedExisting) {
         const message =
@@ -1554,46 +1573,36 @@ export async function writeUnderlay(
         warnings.push(message);
         warningDetails.push({ code: "merge_discarded_raw_svg", severity: "warning", message });
       }
-    } else {
-      svg = composed.svg;
     }
-  } else {
-    throw new Error("writeUnderlay requires either `svg` or `regions`.");
-  }
 
-  // Every media/ai href in the final svg must resolve to a real file (#46) — a dangling
-  // ref (stale name, or a raw-svg href with no supplied bytes) renders blank on device.
-  const resolvedFiles = new Set<string>();
-  for (const r of opts.regions ?? []) {
-    for (const im of r.images ?? []) {
-      if (im.href) resolvedFiles.add(im.href.replace(/^media\/ai\//, ""));
-    }
-  }
-  const hrefDetails = await validateImageHrefs(abs, svg, resolvedFiles);
-  if (hrefDetails.length) {
+    // Every media/ai href in the final svg must resolve to a real file (#46) — a dangling
+    // ref (stale name, or a raw-svg href with no supplied bytes) renders blank on device.
+    const hrefDetails = await validateImageHrefs(abs, svg, resolvedFiles);
     warnings.push(...hrefDetails.map((d) => d.message));
     warningDetails.push(...hrefDetails);
-  }
 
-  const bytes = Buffer.byteLength(svg);
-  if (opts.dryRun) {
-    return { page: rel, status: opts.status, bytes, aiSvg: svg, warnings, warningDetails, dryRun: true };
-  }
+    const bytes = Buffer.byteLength(svg);
+    if (opts.dryRun) {
+      return { page: rel, status: opts.status, bytes, aiSvg: svg, warnings, warningDetails, dryRun: true };
+    }
 
-  // The app only composites a `ready` layer (#61): a write left at `refreshing` is
-  // invisible until someone flips it, and an unattended caller that forgets is a page
-  // that silently never shows. Legit as step one of a multi-step edit — so warn, don't refuse.
-  if (opts.status === "refreshing") {
-    const message =
-      "page left at refreshing; the app won't show this underlay until you call " +
-      "set_underlay_status ready";
-    warnings.push(message);
-    warningDetails.push({ code: "status_refreshing", severity: "warning", message });
-  }
+    // The app only composites a `ready` layer (#61): a write left at `refreshing` is
+    // invisible until someone flips it, and an unattended caller that forgets is a page
+    // that silently never shows. Legit as step one of a multi-step edit — so warn, don't refuse.
+    if (opts.status === "refreshing") {
+      const message =
+        "page left at refreshing; the app won't show this underlay until you call " +
+        "set_underlay_status ready";
+      warnings.push(message);
+      warningDetails.push({ code: "status_refreshing", severity: "warning", message });
+    }
 
-  await commitAiLayer(abs, svg, opts.status, media);
-  // Note: no `aiSvg` on a real write — see WriteResult. The model has bytes + warnings.
-  return { page: rel, status: opts.status, bytes, warnings, warningDetails, dryRun: false };
+    await commitAiLayer(abs, svg, opts.status, media);
+    // Note: no `aiSvg` on a real write — see WriteResult. The model has bytes + warnings.
+    return { page: rel, status: opts.status, bytes, warnings, warningDetails, dryRun: false };
+  };
+  // A merge reads, changes and rewrites the page, so nobody else may write it in between (#70).
+  return opts.dryRun ? finish() : withPageLock(abs, finish, deps.lockWaitMs);
 }
 
 /** Flip the ai-layer status without rewriting the SVG. */
@@ -1604,18 +1613,28 @@ export async function setStatus(
 ): Promise<void> {
   const abs = resolvePageRel(root, rel);
   await readManifest(abs, rel); // existence check
-  await atomicWriteAll([await manifestStatusWrite(abs, status)]);
+  await withPageLock(abs, async () => atomicWriteAll([await manifestStatusWrite(abs, status)]));
 }
 
 /** Reset ai.svg to empty and status to "empty", and drop AI-owned media. */
-export async function clearUnderlay(root: string, rel: string): Promise<void> {
+export async function clearUnderlay(
+  root: string,
+  rel: string,
+  deps: { lockWaitMs?: number } = {},
+): Promise<void> {
   const abs = resolvePageRel(root, rel);
   const manifest = await readManifest(abs, rel);
   const templateSvg = await readIfExists(path.join(abs, "template.svg"));
   const size = pageSize(manifest, templateSvg);
-  await commitAiLayer(abs, emptySvg(size), "empty");
-  // Remove the AI image folder — these assets belong to the now-cleared ai layer.
-  await fs.rm(path.join(abs, MEDIA_AI), { recursive: true, force: true }).catch(() => {});
+  await withPageLock(
+    abs,
+    async () => {
+      await commitAiLayer(abs, emptySvg(size), "empty");
+      // Remove the AI image folder — these assets belong to the now-cleared ai layer.
+      await fs.rm(path.join(abs, MEDIA_AI), { recursive: true, force: true }).catch(() => {});
+    },
+    deps.lockWaitMs,
+  );
 }
 
 export interface CreateResult {

@@ -7,6 +7,18 @@ roadmap holds only planned feature development (bugs/polish live on the
 
 ---
 
+## Two jobs can update one page at once without losing either's work — 2026-12-21
+
+`write_underlay`'s merge read `ai.svg`, composed, then wrote, so two server processes merging into
+one page at the same moment both built on the old file and the later one dropped the earlier one's
+region and art (#70). Page writes, `clear_underlay` and `set_underlay_status` now take turns
+through a per-page system lock (`src/lock.ts`), and a merge reads the page again once it holds it.
+The system releases the lock when a process ends, so a crashed job can't block the next. If another
+job holds a page for 40s, the write is refused with nothing changed. Needs a Node with
+`node:sqlite` (22.13+). Tests: `test/page-lock.ts`, with separate processes.
+
+---
+
 ## An underlay write lands as one unit, or not at all — 2026-12-21
 
 Finishes #60. `write_underlay` wrote new art, then `ai.svg`, deleted unreferenced art, and only

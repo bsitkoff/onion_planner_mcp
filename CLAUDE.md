@@ -74,6 +74,7 @@ to exercise the MCP transport itself.
 | `src/template.ts` | Parse `template.svg` → `Region[]` geometry (transform, rect, rows/cols, ruled-line positions) with `fast-xml-parser`. |
 | `src/svg.ts` | Compose `ai.svg` from structured region input (text lines, `calendar` grid, `<image>` placement); `imageDims` header parse; the default (no-theme) underlay palette (a chapter's own resolved ink palette, gold retired); per-region font/size/weight defaults; theme resolution (named presets + adaptive `{harmony,varietyDial,fontPersonality}` param block → `Theme`). |
 | `src/color.ts` | Pure colour helpers (hex↔HSL, hex↔OKLab) + `harmony` palette derivation from the template's sampled colours, with a lightness floor on derived text so it reads on cream. The underlay lift (`liftForUnderlay = 0.14`) steps **OKLCH lightness** (perceptual); `monthlyInks` holds the 12 confirmed per-month palettes. No deps. |
+| `src/lock.ts` | `withPageLock`: the per-page, cross-process write lock. |
 | `src/page.ts` | Read a page, **atomic** ai.svg + `media/ai/` image writes (`resolveImages`/`gcOrphanMedia`), manifest status flips, `create_page`. |
 
 The 11 tools (all in `src/index.ts`): `get_library`, `list_pages`, `read_page`, `read_ink`,
@@ -153,6 +154,10 @@ media is written, since merging over "empty" would silently drop every other reg
 Every real write goes through `page.commitAiLayer`: new art, `ai.svg`, then `manifest.json` last,
 all staged as temp files before the first rename, with orphaned art deleted only after the
 manifest lands. Don't write any of the three on its own; a refused write must change nothing.
+Page writes from every process on this Mac take turns through `lock.ts:withPageLock` (#70): an OS
+lock (an empty SQLite file under `~/.cache/onion-planner-mcp/locks`, one per page) that the system
+drops when a process dies. A merge re-reads `ai.svg` **under** the lock; anything that
+writes a page's ai layer or manifest must hold it too. Keep slow work (images, downloads) outside.
 `merge` is structured-input only (rejected with raw `svg`).
 
 A region entry may also carry **`images`** — PNG/JPEG art the caller supplies as base64

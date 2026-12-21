@@ -284,12 +284,37 @@ async function sweepStaleTmp(absFile: string): Promise<void> {
   }
 }
 
+/** A file to be written: destination + content. */
+interface FileWrite {
+  absFile: string;
+  content: string | Uint8Array;
+}
+
+/**
+ * Write several files as close to one unit as separate files allow: every temp sibling is
+ * on disk before the first rename, then the renames run back to back in the order given.
+ * A failure while staging (disk full, permissions) therefore changes nothing. A failure
+ * between renames leaves the earlier files committed, so list the commit marker last.
+ */
+async function atomicWriteAll(writes: FileWrite[]): Promise<void> {
+  const staged: { tmp: string; absFile: string }[] = [];
+  try {
+    for (const { absFile, content } of writes) {
+      await sweepStaleTmp(absFile);
+      const tmp = `${absFile}.tmp-${process.pid}-${tmpCounter++}`;
+      staged.push({ tmp, absFile });
+      await fs.writeFile(tmp, content); // string defaults to utf8; Uint8Array writes bytes
+    }
+    for (const { tmp, absFile } of staged) await fs.rename(tmp, absFile);
+  } catch (e) {
+    for (const { tmp } of staged) await fs.rm(tmp, { force: true }).catch(() => {});
+    throw e;
+  }
+}
+
 /** Write a file atomically: temp sibling + rename, so no reader sees a partial file. */
 export async function atomicWrite(absFile: string, content: string | Uint8Array): Promise<void> {
-  await sweepStaleTmp(absFile);
-  const tmp = `${absFile}.tmp-${process.pid}-${tmpCounter++}`;
-  await fs.writeFile(tmp, content); // string defaults to utf8; Uint8Array writes bytes
-  await fs.rename(tmp, absFile);
+  await atomicWriteAll([{ absFile, content }]);
 }
 
 /** AI-owned image storage, per page — only the server writes/cleans this subtree. */
@@ -301,6 +326,7 @@ const WARN_IMAGE_DIMENSION = 1536; // px guideline the docs promise — warn, do
 // above any planner art; exists only so deferring the byte cap can't be turned into an
 // unbounded in-process decode by a source that compresses well.
 const MAX_DECODE_PIXELS = 32_000_000;
+const FETCH_TIMEOUT_MS = 30_000; // fetch_image: whole request, headers + body
 const WARN_RAW_SVG_BYTES = 256 * 1024; // a raw `svg` doc this big usually means embedded art
 
 /** Expand a leading `~` to the user's home dir (file paths from a caller may use it). */
@@ -485,6 +511,19 @@ async function applyKnockout(
   return encodePng(decoded);
 }
 
+/** Read a response body, giving up as soon as it passes the image cap. */
+async function readBodyCapped(res: Response): Promise<Buffer> {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  // Leaving the loop early cancels the stream, which drops the connection.
+  for await (const chunk of res.body ?? []) {
+    total += chunk.byteLength;
+    if (total > MAX_IMAGE_BYTES) throw new Error("Image too large: more than 2 MB.");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
 /**
  * Fetch an image from an HTTPS URL and save it to a temp file.
  * Returns the local path (suitable for `images[].path` in write_underlay), the
@@ -497,16 +536,24 @@ export async function fetchImageToTemp(
   removeBackground?: boolean,
   deps: {
     fetchImpl?: typeof fetch;
+    timeoutMs?: number;
     removeBackgroundImpl?: (inputPath: string, outputPath: string) => Promise<void>;
   } = {},
 ): Promise<{ path: string; format: "png" | "jpeg"; bytes: number }> {
   const parsed = new URL(url); // throws on malformed URL
   if (parsed.protocol !== "https:") throw new Error("Only HTTPS URLs are supported.");
 
-  const res = await (deps.fetchImpl ?? fetch)(url);
-  if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText} fetching image.`);
-
-  const buf = Buffer.from(await res.arrayBuffer());
+  const timeoutMs = deps.timeoutMs ?? FETCH_TIMEOUT_MS;
+  const signal = AbortSignal.timeout(timeoutMs); // covers the body as well as the headers
+  let buf: Buffer;
+  try {
+    const res = await (deps.fetchImpl ?? fetch)(url, { signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText} fetching image.`);
+    buf = await readBodyCapped(res);
+  } catch (e) {
+    if (signal.aborted) throw new Error(`Fetching the image timed out after ${timeoutMs / 1000}s.`);
+    throw e;
+  }
   const format = validateFetchedImageBuffer(buf);
 
   const stem = sanitizeName(name ?? (parsed.pathname.split("/").pop() ?? "img"));
@@ -603,9 +650,10 @@ export interface ICloudOps {
 export type WriteUnderlayDeps = ResolveImagesDeps & { icloud?: ICloudOps };
 
 /**
- * Decode, validate, size, and (unless dryRun) write each region's images into the
- * page's `media/ai/` folder, mutating each `ImageInput` in place with its resolved
- * `href`/`width`/`height` so `composeAiSvg` can reference it. Returns soft warnings.
+ * Decode, validate and size each region's images for the page's `media/ai/` folder,
+ * returning the files to write (the caller commits them together with ai.svg, so a write
+ * refused later never replaces art the current underlay still uses) and mutating each `ImageInput` in place with its resolved
+ * `href`/`width`/`height` so `composeAiSvg` can reference it. Also returns soft warnings.
  * `geometry` (the template's parsed regions) resolves `fit: "region"` sizing —
  * looked up by name, since `RegionInput` (the caller's write_underlay payload)
  * carries no box geometry of its own.
@@ -615,10 +663,10 @@ async function resolveImages(
   libraryRoot: string,
   regions: RegionInput[],
   geometry: Region[],
-  dryRun: boolean,
   deps: ResolveImagesDeps = {},
   paperColor: string = PAPER_COLOR,
-): Promise<{ warnings: string[]; warningDetails: WarningDetail[] }> {
+): Promise<{ warnings: string[]; warningDetails: WarningDetail[]; media: FileWrite[] }> {
+  const media: FileWrite[] = [];
   const warnings: string[] = [];
   const warningDetails: WarningDetail[] = [];
   const geometryByName = new Map(geometry.map((r) => [r.name, r]));
@@ -834,23 +882,21 @@ async function resolveImages(
       for (let i = 2; usedFiles.has(file) && usedFiles.get(file) !== digest; i++) {
         file = `${stem}-${i}.${ext}`;
       }
+      const alreadyQueued = usedFiles.has(file);
       usedFiles.set(file, digest);
 
       img.href = `${MEDIA_AI.split(path.sep).join("/")}/${file}`; // forward-slash href
       img.width = width;
       img.height = height;
 
-      if (!dryRun) {
-        const fileAbs = path.join(mediaAiAbs, file);
-        if (fileAbs !== path.join(mediaAiAbs, path.basename(fileAbs))) {
-          throw new Error("resolved image path escapes media/ai.");
-        }
-        await fs.mkdir(mediaAiAbs, { recursive: true });
-        await atomicWrite(fileAbs, buf);
+      const fileAbs = path.join(mediaAiAbs, file);
+      if (fileAbs !== path.join(mediaAiAbs, path.basename(fileAbs))) {
+        throw new Error("resolved image path escapes media/ai.");
       }
+      if (!alreadyQueued) media.push({ absFile: fileAbs, content: buf });
     }
   }
-  return { warnings, warningDetails };
+  return { warnings, warningDetails, media };
 }
 
 /** Upper bound on the pixels we'll decode just to *look* for alpha (info warning). */
@@ -893,7 +939,9 @@ async function gcOrphanMedia(pageAbs: string, svg: string): Promise<void> {
   }
   const refs = new Set([...svg.matchAll(/href="media\/ai\/([^"]+)"/g)].map((m) => m[1]));
   for (const f of entries) {
-    if (!refs.has(f)) {
+    // A `.tmp-` file may be another server process's write in progress; atomicWriteAll and
+    // sweepStaleTmp clean those up.
+    if (!refs.has(f) && !f.includes(".tmp-")) {
       await fs.rm(path.join(mediaAiAbs, f), { force: true }).catch(() => {});
     }
   }
@@ -1262,18 +1310,16 @@ export async function readInk(
 }
 
 /**
- * Update the ai-layer status block + top-level modified, atomically.
+ * The page's manifest with the ai-layer status block + top-level modified updated, as a
+ * write to commit.
  *
  * Read-modify-write on a file another author (the app, via iCloud) may also touch:
  * the write itself is atomic, but a manifest change landing between our read and
- * rename is overwritten with our copy (a lost update). The read happens immediately
- * before the write to keep that window at milliseconds; it's inherent to a file
+ * rename is overwritten with our copy (a lost update). Build this immediately before
+ * the write to keep that window at milliseconds; it's inherent to a file
  * surface with no locking, and the app's own writes bump `modified` again anyway.
  */
-async function patchManifestStatus(
-  abs: string,
-  status: AiStatus,
-): Promise<void> {
+async function manifestStatusWrite(abs: string, status: AiStatus): Promise<FileWrite> {
   const file = path.join(abs, "manifest.json");
   const manifest = await readJson<Manifest>(file);
   manifest.layers ??= {};
@@ -1285,7 +1331,24 @@ async function patchManifestStatus(
     updated: nowIso(),
   };
   manifest.modified = nowIso();
-  await atomicWrite(file, JSON.stringify(manifest, null, 2) + "\n");
+  return { absFile: file, content: JSON.stringify(manifest, null, 2) + "\n" };
+}
+
+/**
+ * Commit an ai layer (#60): new art, then ai.svg, then manifest.json last, all staged before
+ * any of them lands. Art nothing references any more goes only after the manifest is in
+ * place, so an interrupted write can't delete images the page still needs.
+ */
+async function commitAiLayer(
+  abs: string,
+  svg: string,
+  status: AiStatus,
+  media: FileWrite[] = [],
+): Promise<void> {
+  const manifest = await manifestStatusWrite(abs, status); // throws before anything is written
+  if (media.length) await fs.mkdir(path.join(abs, MEDIA_AI), { recursive: true });
+  await atomicWriteAll([...media, { absFile: path.join(abs, "ai.svg"), content: svg }, manifest]);
+  await gcOrphanMedia(abs, svg);
 }
 
 export interface WriteResult {
@@ -1388,8 +1451,8 @@ export async function writeUnderlay(
   const manifest = await readManifest(abs, rel);
 
   // A data: URI <image href> would write fine but never render (the app renderer only
-  // resolves a page-relative file path) — refuse outright, before resolveImages writes
-  // any media, rather than let it become a silent dead end for an unattended caller.
+  // resolves a page-relative file path) — refuse outright rather than let it become
+  // a silent dead end for an unattended caller.
   if (opts.svg !== undefined && scanRawSvgDataUriImages(opts.svg)) {
     throw new Error(
       'raw svg has an <image href="data:..."> — the app renderer resolves <image href> only ' +
@@ -1413,6 +1476,7 @@ export async function writeUnderlay(
   let svg: string;
   let warnings: string[] = [];
   let warningDetails: WarningDetail[] = [];
+  let media: FileWrite[] = [];
   if (opts.svg !== undefined) {
     if (opts.merge) {
       throw new Error("`merge` is only supported with structured `regions`, not raw `svg`.");
@@ -1443,11 +1507,11 @@ export async function writeUnderlay(
     }
   } else if (opts.regions) {
     // Parse the template's geometry first — resolveImages needs it (fit: "region"
-    // sizing looks up each region's box by name) before it writes media/ai/ files
+    // sizing looks up each region's box by name) before it prepares media/ai/ files
     // and fills each image's href, ahead of composeAiSvg.
     const templateSvg = await readIfExists(path.join(abs, "template.svg"));
     const regions = templateSvg ? parseRegions(templateSvg, manifest.template) : [];
-    // Read the ai.svg a merge builds on FIRST — before resolveImages writes any media — so an
+    // Read the ai.svg a merge builds on FIRST — before any image work — so an
     // unreadable / iCloud-dataless file refuses the whole write instead of dropping regions (#60).
     const existingAi = opts.merge
       ? await readLayerForMerge(path.join(abs, "ai.svg"), deps.icloud)
@@ -1471,10 +1535,10 @@ export async function writeUnderlay(
       root,
       opts.regions,
       regions,
-      opts.dryRun ?? false,
       deps,
       templateSvg ? paperColorOf(templateSvg) : PAPER_COLOR,
     );
+    media = imageResult.media;
     const size = pageSize(manifest, templateSvg);
     const themeInput = await resolveThemeInput(abs, templateSvg, opts);
     const composed = composeAiSvg(size, opts.regions, regions, themeInput, manifest.template);
@@ -1527,10 +1591,7 @@ export async function writeUnderlay(
     warningDetails.push({ code: "status_refreshing", severity: "warning", message });
   }
 
-  await atomicWrite(path.join(abs, "ai.svg"), svg);
-  // Drop any AI image no longer referenced by the final (possibly merged) ai.svg.
-  await gcOrphanMedia(abs, svg);
-  await patchManifestStatus(abs, opts.status);
+  await commitAiLayer(abs, svg, opts.status, media);
   // Note: no `aiSvg` on a real write — see WriteResult. The model has bytes + warnings.
   return { page: rel, status: opts.status, bytes, warnings, warningDetails, dryRun: false };
 }
@@ -1543,7 +1604,7 @@ export async function setStatus(
 ): Promise<void> {
   const abs = resolvePageRel(root, rel);
   await readManifest(abs, rel); // existence check
-  await patchManifestStatus(abs, status);
+  await atomicWriteAll([await manifestStatusWrite(abs, status)]);
 }
 
 /** Reset ai.svg to empty and status to "empty", and drop AI-owned media. */
@@ -1552,10 +1613,9 @@ export async function clearUnderlay(root: string, rel: string): Promise<void> {
   const manifest = await readManifest(abs, rel);
   const templateSvg = await readIfExists(path.join(abs, "template.svg"));
   const size = pageSize(manifest, templateSvg);
-  await atomicWrite(path.join(abs, "ai.svg"), emptySvg(size));
+  await commitAiLayer(abs, emptySvg(size), "empty");
   // Remove the AI image folder — these assets belong to the now-cleared ai layer.
   await fs.rm(path.join(abs, MEDIA_AI), { recursive: true, force: true }).catch(() => {});
-  await patchManifestStatus(abs, "empty");
 }
 
 export interface CreateResult {

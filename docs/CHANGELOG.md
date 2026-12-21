@@ -7,6 +7,20 @@ roadmap holds only planned feature development (bugs/polish live on the
 
 ---
 
+## An underlay write lands as one unit, or not at all — 2026-12-21
+
+Finishes #60. `write_underlay` wrote new art, then `ai.svg`, deleted unreferenced art, and only
+then updated `manifest.json`, so a failure partway could leave new content under an old status with
+its old art already deleted. A write refused late (an unknown region name, say) could also have
+replaced the page's art of the same name first. Writes and `clear_underlay` now go through
+`commitAiLayer`: everything is prepared and staged first, then art, `ai.svg` and `manifest.json` are
+renamed into place back to back, and unreferenced art is deleted last. They are still separate
+files, so a crash between two renames can leave the old status over the new content, but nothing
+the page needs is deleted. `fetch_image` now times out after 30s (body included) and stops
+downloading once it passes 2 MB. Tests: `test/underlay-commit.ts`.
+
+---
+
 ## Timed schedule lines sit at the app's baseline; collision check by distance — 2026-11-26
 
 Finishes the schedule-parity work (F7). In `schedule`/`agenda`, a timed (non-heading) line's baseline is now the exact rule y plus `size × 0.78`, unrounded (was `round(rule + round(0.4 × pitch))`); the last-rule zero-duration fallback uses `lines[last] + size × 0.78`; text `y` is written through `fmtNum` (integers unchanged). A non-positive duration in schedule/agenda floors the start row before the one-row fallback. Other regions are unchanged. Because the timed line no longer lands exactly on a row line's baseline, `row_collision` now also fires when two non-heading entries' first baselines are closer than the smaller text height (new message "closer than one text height"); an identical baseline keeps the old message; one warning per line, all regions, warnings only. `docs/SHARED-VISUAL-SPEC.md` §7 and `docs/AUTHORING.md` updated.

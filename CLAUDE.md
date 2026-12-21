@@ -150,6 +150,9 @@ A merge reads the existing `ai.svg` through `page.readLayerForMerge`, never `rea
 `ENOENT` means "no file"; an iCloud-dataless file or `.ai.svg.icloud` stub is `brctl download`ed
 and polled (30s), and anything still unreadable **refuses the write** — it is read before any
 media is written, since merging over "empty" would silently drop every other region (#60).
+Every real write goes through `page.commitAiLayer`: new art, `ai.svg`, then `manifest.json` last,
+all staged as temp files before the first rename, with orphaned art deleted only after the
+manifest lands. Don't write any of the three on its own; a refused write must change nothing.
 `merge` is structured-input only (rejected with raw `svg`).
 
 A region entry may also carry **`images`** — PNG/JPEG art the caller supplies as base64

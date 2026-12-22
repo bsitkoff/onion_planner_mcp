@@ -857,7 +857,8 @@ async function main() {
   console.log("\nchapter .folder.json theme is read as the default (overridable per call)");
   const dailyFolder = path.join(root, "Shared", "Daily", ".folder.json");
   const folderJson = JSON.parse(await fs.readFile(dailyFolder, "utf8").catch(() => "{}"));
-  folderJson.theme = { harmony: "match", varietyDial: 0.9, fontPersonality: "handwritten" };
+  // `warm`, not `match`: this template has no colour, so a chapter `match` means its own inks (#63).
+  folderJson.theme = { harmony: "warm", varietyDial: 0.9, fontPersonality: "handwritten" };
   await fs.writeFile(dailyFolder, JSON.stringify(folderJson, null, 2) + "\n");
   const fromChapter = await writeUnderlay(root, daily, { status: "ready", dryRun: true, regions: [{ region: "todo", lines: [{ text: "Plan", heading: true }, { text: "milk" }] }] });
   const fcg = regionGroup(fromChapter.aiSvg, "todo") ?? "";

@@ -7,6 +7,19 @@ roadmap holds only planned feature development (bugs/polish live on the
 
 ---
 
+## Chapter themes pick the same palette as the app — 2026-12-21
+
+Finishes #63. Two cases still differed from the app's composer: a chapter `varietyDial` with no
+`harmony` switched an ordinary chapter to the template-derived palette, and a chapter
+`match`/`complement` on a template with no colour used the sticker palette. Both now use the
+chapter's own inks, as the app does. The rule is written in the app's `design/FORMAT.md` §4, and
+its cases live in one shared file, `Onionskin/Tests/Fixtures/theme-parity.json`, read by the app's
+`ThemeParityFixtureTests` and by `test/theme-parity.ts` here. Per-call params still win; a
+per-call `harmony` now keeps the chapter's `varietyDial` on every chapter, where a month or
+`paletteCharacter` chapter used to fall back to 0.6.
+
+---
+
 ## `create_page` makes the page the app would — 2026-12-21
 
 Finishes #62. **Data loss fixed:** completing a page folder that had no `manifest.json` overwrote its

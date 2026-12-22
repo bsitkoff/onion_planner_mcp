@@ -1,0 +1,31 @@
+<svg viewBox="0 0 1024 1366" xmlns="http://www.w3.org/2000/svg">
+  <rect x="40" y="40" width="944" height="1286" rx="14" fill="none" stroke="#E3DDCF" stroke-width="1"/>
+  <text x="70" y="130" font-family="Newsreader" font-size="30" fill="#524C42">Reflection</text>
+  <g id="region-notes" transform="translate(70,200)" data-region="notes">
+    <rect x="0" y="0" width="884" height="1080" fill="none"/>
+    <line x1="0" y1="44" x2="884" y2="44" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="88" x2="884" y2="88" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="132" x2="884" y2="132" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="176" x2="884" y2="176" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="220" x2="884" y2="220" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="264" x2="884" y2="264" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="308" x2="884" y2="308" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="352" x2="884" y2="352" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="396" x2="884" y2="396" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="440" x2="884" y2="440" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="484" x2="884" y2="484" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="528" x2="884" y2="528" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="572" x2="884" y2="572" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="616" x2="884" y2="616" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="660" x2="884" y2="660" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="704" x2="884" y2="704" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="748" x2="884" y2="748" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="792" x2="884" y2="792" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="836" x2="884" y2="836" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="880" x2="884" y2="880" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="924" x2="884" y2="924" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="968" x2="884" y2="968" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="1012" x2="884" y2="1012" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="1056" x2="884" y2="1056" stroke="#D8D2C4" stroke-width="1"/>
+  </g>
+</svg>

@@ -1,0 +1,67 @@
+<svg viewBox="0 0 1024 1366" xmlns="http://www.w3.org/2000/svg">
+  <rect x="40" y="40" width="944" height="1286" rx="14" fill="none" stroke="#E3DDCF" stroke-width="1"/>
+  <g id="region-header" transform="translate(56,120)" data-region="header">
+    <rect x="0" y="0" width="912" height="90" fill="none"/>
+  </g>
+  <g id="region-label-schedule" transform="translate(56,214)" data-region="label-schedule">
+    <rect x="0" y="0" width="260" height="26" fill="none"/>
+  </g>
+  <g id="region-label-todo" transform="translate(636,486)" data-region="label-todo">
+    <rect x="0" y="0" width="260" height="26" fill="none"/>
+  </g>
+  <g id="region-schedule" transform="translate(56,250)" data-region="schedule" data-rows="15" data-rows-per-hour="1" data-start-hour="7">
+    <rect x="0" y="0" width="540" height="870" fill="none"/>
+    <line x1="0" y1="0" x2="540" y2="0" stroke="#D8D2C4" stroke-width="1"/>
+    <text x="6" y="22" font-family="Mulish" font-size="15" font-weight="700" fill="#877F71">7</text>
+    <line x1="0" y1="58" x2="540" y2="58" stroke="#D8D2C4" stroke-width="1"/>
+    <text x="6" y="80" font-family="Mulish" font-size="15" font-weight="700" fill="#877F71">8</text>
+    <line x1="0" y1="116" x2="540" y2="116" stroke="#D8D2C4" stroke-width="1"/>
+    <text x="6" y="138" font-family="Mulish" font-size="15" font-weight="700" fill="#877F71">9</text>
+    <line x1="0" y1="174" x2="540" y2="174" stroke="#D8D2C4" stroke-width="1"/>
+    <text x="6" y="196" font-family="Mulish" font-size="15" font-weight="700" fill="#877F71">10</text>
+    <line x1="0" y1="232" x2="540" y2="232" stroke="#D8D2C4" stroke-width="1"/>
+    <text x="6" y="254" font-family="Mulish" font-size="15" font-weight="700" fill="#877F71">11</text>
+    <line x1="0" y1="290" x2="540" y2="290" stroke="#D8D2C4" stroke-width="1"/>
+    <text x="6" y="312" font-family="Mulish" font-size="15" font-weight="700" fill="#877F71">12</text>
+    <line x1="0" y1="348" x2="540" y2="348" stroke="#D8D2C4" stroke-width="1"/>
+    <text x="6" y="370" font-family="Mulish" font-size="15" font-weight="700" fill="#877F71">1</text>
+    <line x1="0" y1="406" x2="540" y2="406" stroke="#D8D2C4" stroke-width="1"/>
+    <text x="6" y="428" font-family="Mulish" font-size="15" font-weight="700" fill="#877F71">2</text>
+    <line x1="0" y1="464" x2="540" y2="464" stroke="#D8D2C4" stroke-width="1"/>
+    <text x="6" y="486" font-family="Mulish" font-size="15" font-weight="700" fill="#877F71">3</text>
+    <line x1="0" y1="522" x2="540" y2="522" stroke="#D8D2C4" stroke-width="1"/>
+    <text x="6" y="544" font-family="Mulish" font-size="15" font-weight="700" fill="#877F71">4</text>
+    <line x1="0" y1="580" x2="540" y2="580" stroke="#D8D2C4" stroke-width="1"/>
+    <text x="6" y="602" font-family="Mulish" font-size="15" font-weight="700" fill="#877F71">5</text>
+    <line x1="0" y1="638" x2="540" y2="638" stroke="#D8D2C4" stroke-width="1"/>
+    <text x="6" y="660" font-family="Mulish" font-size="15" font-weight="700" fill="#877F71">6</text>
+    <line x1="0" y1="696" x2="540" y2="696" stroke="#D8D2C4" stroke-width="1"/>
+    <text x="6" y="718" font-family="Mulish" font-size="15" font-weight="700" fill="#877F71">7</text>
+    <line x1="0" y1="754" x2="540" y2="754" stroke="#D8D2C4" stroke-width="1"/>
+    <text x="6" y="776" font-family="Mulish" font-size="15" font-weight="700" fill="#877F71">8</text>
+    <line x1="0" y1="812" x2="540" y2="812" stroke="#D8D2C4" stroke-width="1"/>
+    <text x="6" y="834" font-family="Mulish" font-size="15" font-weight="700" fill="#877F71">9</text>
+    <line x1="0" y1="870" x2="540" y2="870" stroke="#D8D2C4" stroke-width="1"/>
+  </g>
+  <g id="region-priorities" transform="translate(636,250)" data-region="priorities">
+    <rect x="0" y="0" width="332" height="200" fill="none"/>
+    <line x1="0" y1="44" x2="332" y2="44" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="102" x2="332" y2="102" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="160" x2="332" y2="160" stroke="#D8D2C4" stroke-width="1"/>
+  </g>
+  <g id="region-todo" transform="translate(636,520)" data-region="todo">
+    <rect x="0" y="0" width="332" height="200" fill="none"/>
+  </g>
+  <g id="region-notes" transform="translate(636,800)" data-region="notes">
+    <rect x="0" y="0" width="332" height="280" fill="none"/>
+    <line x1="0" y1="44" x2="332" y2="44" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="88" x2="332" y2="88" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="132" x2="332" y2="132" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="176" x2="332" y2="176" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="220" x2="332" y2="220" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="264" x2="332" y2="264" stroke="#D8D2C4" stroke-width="1"/>
+  </g>
+  <g id="region-affirmation" transform="translate(56,1148)" data-region="affirmation">
+    <rect x="0" y="0" width="912" height="120" fill="none"/>
+  </g>
+</svg>

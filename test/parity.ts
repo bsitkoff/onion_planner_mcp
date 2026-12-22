@@ -10,6 +10,7 @@
  */
 import fs from "node:fs/promises";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { PHOSPHOR_CODEPOINTS, RAW_SVG_ALLOWED_ELEMENTS, REGION_DEFAULTS, FONT_FAMILIES } from "../src/svg.js";
 import { FILL_BY_NAME } from "../src/template.js";
 
@@ -58,6 +59,19 @@ async function main() {
   }
   const unmirrored = [...appCodepoints.keys()].filter((n) => !(n in PHOSPHOR_CODEPOINTS));
   if (unmirrored.length) console.log(`  (info) app glyphs not mirrored here: ${unmirrored.join(", ")}`);
+
+  // 1b. The built-in templates are exports of the app's own drawing code.
+  console.log("\ntemplates/builtin/*.svg ↔ Templates/Templates.swift");
+  const drawing = createHash("sha256");
+  for (const f of ["Templates/SVGBuild.swift", "Templates/Templates.swift", "Storage/TemplateKind.swift"]) {
+    drawing.update(await fs.readFile(path.join(APP, "Onionskin", f)));
+  }
+  const exported = (await fs.readFile(path.join("templates", "builtin", "source.sha256"), "utf8")).trim();
+  check(
+    "built-in templates were exported from the app's current code",
+    drawing.digest("hex") === exported,
+    "run tools/export-builtin-templates.sh and review the diff",
+  );
 
   // 2. Region vocabulary vs the shipped catalogue.
   console.log("\nFILL_BY_NAME / REGION_DEFAULTS ↔ Fixtures/Library/Templates/*/template.svg");

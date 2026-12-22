@@ -207,9 +207,15 @@ attribute, the app handles navigation. `lines` and `calendar` are mutually exclu
 `.folder.json → defaultTemplate` → a **sibling page** in the chapter (sorted; a month
 chapter's monthly-overview grid is never used for a new day page) → the top-level
 **`Templates/<id>/` catalogue** (a catalogue template may also ship a starter
-`stickers.svg`, copied on create) → with no non-overview sibling, the library-wide
+`stickers.svg`, copied on create). Ids resolve in the app's order (`page.loadTemplate`): a built-in
+id (`templates/builtin/`, exported from the app's Swift by `tools/export-builtin-templates.sh`,
+never hand-edited), then `Templates/<id>/`, then any imported `.svg` there by `data-template-id`
+or file name → with no non-overview sibling, the library-wide
 `settings.json → defaultTemplate`. The new manifest is stamped `templateVersion` = the root
-`seed.version` (the app treats a missing one as a stale template). A fresh library ships the `Templates/` + `Stickers/` catalogues but no `Shared/`
+`seed.version` (the app treats a missing one as a stale template). A chapter it creates gets an explicit
+`permissions.inkReadable`, except a month chapter: the app fills that from the month before, so a
+value here would override a calendar the user made private. Completing a folder with no manifest
+writes **only the missing layers** — its `ink.svg` may be real handwriting that synced first. A fresh library ships the `Templates/` + `Stickers/` catalogues but no `Shared/`
 pages, so catalogue instantiation is how the first page in a chapter gets made.
 
 ## Invariants (do not break)

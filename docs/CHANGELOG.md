@@ -7,6 +7,19 @@ roadmap holds only planned feature development (bugs/polish live on the
 
 ---
 
+## `create_page` makes the page the app would — 2026-12-21
+
+Finishes #62. **Data loss fixed:** completing a page folder that had no `manifest.json` overwrote its
+`ink.svg`, `stickers.svg` and `ai.svg` with empty layers, though iCloud can deliver handwriting before
+the manifest; it now writes only what is missing, as the app does. Template ids resolve like the app's:
+the five built-ins (exported to `templates/builtin/`), the catalogue, then imported `.svg` files by
+`data-template-id` or file name. A new chapter declares `permissions.inkReadable` (private for
+reflection templates and under `Private/`); month chapters still leave it to the app. A
+`.folder.json` that hasn't downloaded from iCloud is no longer replaced with a fresh one. Tests:
+`test/create-page-parity.ts`; `npm run parity` notices when the app's built-ins change.
+
+---
+
 ## Two jobs can update one page at once without losing either's work — 2026-12-21
 
 `write_underlay`'s merge read `ai.svg`, composed, then wrote, so two server processes merging into

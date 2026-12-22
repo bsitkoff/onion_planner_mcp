@@ -1,0 +1,28 @@
+<svg viewBox="0 0 1024 1366" xmlns="http://www.w3.org/2000/svg">
+  <rect x="40" y="40" width="944" height="1286" rx="14" fill="none" stroke="#E3DDCF" stroke-width="1"/>
+  <text x="66" y="224" font-family="Mulish" font-size="13" font-weight="700" fill="#877F71">SUN</text>
+  <text x="196.29" y="224" font-family="Mulish" font-size="13" font-weight="700" fill="#877F71">MON</text>
+  <text x="326.57" y="224" font-family="Mulish" font-size="13" font-weight="700" fill="#877F71">TUE</text>
+  <text x="456.86" y="224" font-family="Mulish" font-size="13" font-weight="700" fill="#877F71">WED</text>
+  <text x="587.14" y="224" font-family="Mulish" font-size="13" font-weight="700" fill="#877F71">THU</text>
+  <text x="717.43" y="224" font-family="Mulish" font-size="13" font-weight="700" fill="#877F71">FRI</text>
+  <text x="847.71" y="224" font-family="Mulish" font-size="13" font-weight="700" fill="#877F71">SAT</text>
+  <g id="region-month" transform="translate(56,240)" data-cols="7" data-region="month" data-rows="6">
+    <rect x="0" y="0" width="912" height="1054" fill="none"/>
+    <line x1="0" y1="0" x2="0" y2="1054" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="130.29" y1="0" x2="130.29" y2="1054" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="260.57" y1="0" x2="260.57" y2="1054" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="390.86" y1="0" x2="390.86" y2="1054" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="521.14" y1="0" x2="521.14" y2="1054" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="651.43" y1="0" x2="651.43" y2="1054" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="781.71" y1="0" x2="781.71" y2="1054" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="912" y1="0" x2="912" y2="1054" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="0" x2="912" y2="0" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="175.67" x2="912" y2="175.67" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="351.33" x2="912" y2="351.33" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="527" x2="912" y2="527" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="702.67" x2="912" y2="702.67" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="878.33" x2="912" y2="878.33" stroke="#D8D2C4" stroke-width="1"/>
+    <line x1="0" y1="1054" x2="912" y2="1054" stroke="#D8D2C4" stroke-width="1"/>
+  </g>
+</svg>

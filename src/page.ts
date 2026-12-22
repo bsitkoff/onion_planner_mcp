@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { spawn, execFile } from "node:child_process";
 import { withPageLock } from "./lock.js";
 import { resolvePageRel, requireChapterRel, locationGateRetired } from "./paths.js";
@@ -1652,6 +1653,7 @@ export interface CreateResult {
 
 /** The layers + geometry a new page is instantiated from. */
 interface PageSource {
+  isReflection: boolean;
   templateSvg: string;
   /** Starter sticker layer (catalogue templates may ship one); else null = empty. */
   stickersSvg: string | null;
@@ -1820,17 +1822,106 @@ async function checkNotDeleted(
   await atomicWrite(folderFile, JSON.stringify(folder, null, 2) + "\n");
 }
 
-/** Load a template from the top-level `Templates/<id>/` catalogue, if it exists. */
-async function loadCatalogueTemplate(
-  root: string,
-  id: string,
-): Promise<{ templateSvg: string; stickersSvg: string | null; size: [number, number] } | null> {
-  const dir = path.join(root, "Templates", id);
-  const templateSvg = await readIfExists(path.join(dir, "template.svg"));
-  if (!templateSvg) return null;
-  const stickersSvg = await readIfExists(path.join(dir, "stickers.svg"));
-  const size = parseViewBox(templateSvg) ?? [1024, 1366];
-  return { templateSvg, stickersSvg, size };
+interface LoadedTemplate {
+  /** The id the page records — a legacy alias resolves to its current id. */
+  id: string;
+  /** A new chapter made from this is private by default (`newChapterInkReadable`). */
+  isReflection: boolean;
+  templateSvg: string;
+  stickersSvg: string | null;
+  size: [number, number];
+  /** Library-relative provenance, reported as `clonedFrom`. */
+  from: string;
+}
+
+/**
+ * The app's code-drawn templates (`TemplateKind.swift`). They have no file in the library, so
+ * their drawings are exported into this repo (`tools/export-builtin-templates.sh`;
+ * `test/parity.ts` notices when the app's change). `therapy` is the app's legacy alias.
+ */
+const BUILTIN_TEMPLATES = new Set(["daily", "monthly", "todo", "blank", "reflection"]);
+const BUILTIN_ALIASES: Record<string, string> = { therapy: "reflection" };
+const BUILTIN_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "templates", "builtin");
+
+/** Page-layer names the app never treats as templates (`TemplateLibrary.reservedFilenames`). */
+const RESERVED_TEMPLATE_FILES = new Set(["stickers.svg", "ai.svg", "ink.svg"]);
+
+/** The app's id for an imported file with no `data-template-id` (`TemplateLibrary.slug`). */
+function templateSlug(base: string): string {
+  return [...base.toLowerCase()].map((c) => (/[\p{L}\p{N}]/u.test(c) ? c : "-")).join("");
+}
+
+/**
+ * Resolve a template id the way the app does (`TemplateLibrary.descriptor`): a built-in id
+ * always wins; then the catalogue folder `Templates/<id>/`; then any other `.svg` under
+ * `Templates/`, by its `data-template-id` or else its file name.
+ */
+async function loadTemplate(root: string, id: string): Promise<LoadedTemplate | null> {
+  const builtin = BUILTIN_ALIASES[id] ?? id;
+  if (BUILTIN_TEMPLATES.has(builtin)) {
+    const templateSvg = await fs.readFile(path.join(BUILTIN_DIR, `${builtin}.svg`), "utf8");
+    return {
+      id: builtin,
+      isReflection: isReflectionId(builtin),
+      templateSvg,
+      stickersSvg: null,
+      size: parseViewBox(templateSvg) ?? [1024, 1366],
+      from: `built-in ${builtin}`,
+    };
+  }
+  if (/[/\\]|^\.\.?$/.test(id)) return null; // an id is a name, never a path out of Templates/
+  const dir = path.join(root, "Templates");
+  // The disk ignores case, the app's ids don't: use the folder's real name, never the caller's
+  // spelling, or the page records an id the app can't find.
+  const folders = await fs.readdir(dir).catch(() => [] as string[]);
+  const folder =
+    folders.find((f) => f === id) ?? folders.find((f) => f.toLowerCase() === id.toLowerCase());
+  let file = path.join(dir, folder ?? id, "template.svg");
+  let templateSvg = folder ? await readIfExists(file) : null;
+  if (templateSvg) {
+    id = folder!;
+  } else {
+    const found = await findImportedTemplate(dir, id);
+    if (!found) return null;
+    file = found;
+    templateSvg = await readIfExists(file);
+    if (!templateSvg) return null;
+  }
+  return {
+    id,
+    isReflection: [id, parseTemplateMeta(templateSvg).id].some(isReflectionId),
+    templateSvg,
+    stickersSvg: await readIfExists(path.join(path.dirname(file), "stickers.svg")),
+    size: parseViewBox(templateSvg) ?? [1024, 1366],
+    from: path.basename(file) === "template.svg"
+      ? path.relative(root, path.dirname(file))
+      : path.relative(root, file),
+  };
+}
+
+/** The `.svg` under `Templates/` (any depth, hidden files skipped) that the app knows as `id`. */
+async function findImportedTemplate(dir: string, id: string): Promise<string | null> {
+  const entries = await fs.readdir(dir, { recursive: true }).catch(() => [] as string[]);
+  for (const rel of entries.sort()) {
+    const base = path.basename(rel);
+    if (!/\.svg$/i.test(base) || RESERVED_TEMPLATE_FILES.has(base.toLowerCase())) continue;
+    if (rel.split(path.sep).some((s) => s.startsWith("."))) continue;
+    const file = path.join(dir, rel);
+    const head = await readHead(file);
+    const own = head ? parseTemplateMeta(head).id : undefined;
+    if ((own ?? templateSlug(base.replace(/\.svg$/i, ""))) === id) return file;
+  }
+  return null;
+}
+
+/** The app's ink-read default for a chapter it creates (`FolderNode.typeDefaultInkReadable`). */
+function newChapterInkReadable(chapterRel: string, isReflection: boolean): boolean {
+  return chapterRel.startsWith("Shared/") && !isReflection;
+}
+
+/** Case-insensitive, so an odd spelling errs private. */
+function isReflectionId(id: string | undefined): boolean {
+  return /^reflection(-|$)/i.test(id ?? "");
 }
 
 /** List catalogue template ids (folders under `Templates/` with a template.svg). */
@@ -2040,23 +2131,19 @@ export async function createPage(
   // No usable sibling and nothing named: the app falls through to the library-wide
   // `settings.json → defaultTemplate` (#62), so do the same before erroring (or before
   // handing a day page the month-overview grid). Never overrides a real sibling.
-  let settingsCat: Awaited<ReturnType<typeof loadCatalogueTemplate>> = null;
+  let settingsCat: Awaited<ReturnType<typeof loadTemplate>> = null;
   let settingsTemplate: string | undefined;
   if (!effTemplate && (!sibling || isMonthlyOverview(path.basename(sibling.rel), sibling.manifest))) {
     settingsTemplate = await readSettingsDefaultTemplate(root);
-    if (settingsTemplate) settingsCat = await loadCatalogueTemplate(root, settingsTemplate);
+    if (settingsTemplate) settingsCat = await loadTemplate(root, settingsTemplate);
   }
   let source: PageSource;
-  if (settingsCat && settingsTemplate) {
-    source = {
-      templateSvg: settingsCat.templateSvg,
-      stickersSvg: settingsCat.stickersSvg,
-      size: settingsCat.size,
-      templateName: settingsTemplate,
-      clonedFrom: `Templates/${settingsTemplate}`,
-    };
+  if (settingsCat) {
+    const { id, from, ...layers } = settingsCat;
+    source = { ...layers, templateName: id, clonedFrom: from };
   } else if (sibling) {
     source = {
+      isReflection: isReflectionId(sibling.manifest.template),
       templateSvg: sibling.templateSvg,
       stickersSvg: null,
       size: pageSize(sibling.manifest, sibling.templateSvg),
@@ -2064,7 +2151,7 @@ export async function createPage(
       clonedFrom: sibling.rel,
     };
   } else {
-    const cat = effTemplate ? await loadCatalogueTemplate(root, effTemplate) : null;
+    const cat = effTemplate ? await loadTemplate(root, effTemplate) : null;
     if (!cat) {
       const ids = (await listCatalogue(root)).map((t) => (t.purpose ? `${t.id} (${t.purpose})` : t.id));
       const why = effTemplate
@@ -2078,13 +2165,8 @@ export async function createPage(
           `Available templates: ${ids.join(", ") || "(none)"}.`,
       );
     }
-    source = {
-      templateSvg: cat.templateSvg,
-      stickersSvg: cat.stickersSvg,
-      size: cat.size,
-      templateName: effTemplate!,
-      clonedFrom: `Templates/${effTemplate}`,
-    };
+    const { id, from, ...layers } = cat;
+    source = { ...layers, templateName: id, clonedFrom: from };
   }
 
   const { size, templateName } = source;
@@ -2100,14 +2182,26 @@ export async function createPage(
   // here can never mint the very stub this function now has to repair. An adopted stub is
   // written in place — it is already on disk, and a rename can't land on top of it.
   const buildAbs = adopting ? newAbs : stageAbs;
+  // A folder with no manifest isn't necessarily debris: iCloud can deliver another device's
+  // ink.svg before its manifest.json. Like the app (`PageFactory.writeLayers`), completing one
+  // fills in only what is missing — here, or as a cloud-only `.icloud` stub — so handwriting is
+  // never replaced by an empty layer.
+  const present = async (name: string): Promise<boolean> =>
+    adopting && ((await isFile(path.join(newAbs, name))) || (await isFile(path.join(newAbs, `.${name}.icloud`))));
+  const writeIfAbsent = async (name: string, content: string): Promise<void> => {
+    if (!(await present(name))) await atomicWrite(path.join(buildAbs, name), content);
+  };
+  const chapterIsNew = !(await isDir(chapterAbs));
   try {
     await fs.mkdir(chapterAbs, { recursive: true });
     await fs.mkdir(path.join(buildAbs, "media"), { recursive: true });
     staged = !adopting;
-    await atomicWrite(path.join(buildAbs, "template.svg"), source.templateSvg);
-    await atomicWrite(path.join(buildAbs, "ai.svg"), emptySvg(size));
-    await atomicWrite(path.join(buildAbs, "stickers.svg"), source.stickersSvg ?? emptySvg(size));
-    await atomicWrite(path.join(buildAbs, "ink.svg"), emptySvg(size));
+    // An ai.svg that arrived ahead of the manifest is content: declare it ready so it shows.
+    const aiStatus: AiStatus = (await present("ai.svg")) ? "ready" : "empty";
+    await writeIfAbsent("template.svg", source.templateSvg);
+    await writeIfAbsent("ai.svg", emptySvg(size));
+    await writeIfAbsent("stickers.svg", source.stickersSvg ?? emptySvg(size));
+    await writeIfAbsent("ink.svg", emptySvg(size));
 
     const manifest: Manifest = {
       title: opts.title ?? opts.name,
@@ -2118,7 +2212,7 @@ export async function createPage(
       size,
       layers: {
         template: { file: "template.svg", z: 0 },
-        ai: { file: "ai.svg", z: 1, status: "empty", updated: ts },
+        ai: { file: "ai.svg", z: 1, status: aiStatus, updated: ts },
         stickers: { file: "stickers.svg", z: 2 },
         ink: { file: "ink.svg", z: 3 },
       },
@@ -2145,7 +2239,15 @@ export async function createPage(
   const warnings: string[] = [];
   try {
     const folderFile = path.join(chapterAbs, ".folder.json");
-    const existing = await readIfExists(folderFile);
+    // Only a config that genuinely isn't there may be started fresh: one that is still in
+    // iCloud, or unreadable, holds settings this write would erase.
+    if (await isFile(path.join(chapterAbs, "..folder.json.icloud"))) {
+      throw new Error("it hasn't downloaded from iCloud yet");
+    }
+    const existing = await fs.readFile(folderFile, "utf8").catch((e: any) => {
+      if (e?.code === "ENOENT") return null;
+      throw e;
+    });
     const folder = existing ? (JSON.parse(existing) as any) : {};
     // A chapter named like a calendar month (`YYYY-MM`) IS a month chapter only if its
     // config carries `year` + `month` — month-ness is metadata, never the folder name
@@ -2158,6 +2260,11 @@ export async function createPage(
       if (typeof folder.month !== "number") folder.month = Number(monthMatch[2]);
     } else if (!existing) {
       folder.title = chapterName;
+      // Declare the ink-read permission on a chapter this call creates, as the app does; without
+      // the key its ink is private (FORMAT.md §4). Never on a chapter that was already there,
+      // and never on a month: the app fills that in from the month before, and a value here
+      // would override a calendar the user made private.
+      if (chapterIsNew) folder.permissions = { inkReadable: newChapterInkReadable(chapterRel, source.isReflection) };
     }
     folder.order = Array.isArray(folder.order) ? folder.order : [];
     if (!folder.order.includes(opts.name)) {

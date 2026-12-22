@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { resolveThemeInput } from '../src/page.js';
 import { resolveTheme } from '../src/svg.js';
+import { contrastRatioHex, hexToHsl } from '../src/color.js';
 
 async function chapter(folder: Record<string, unknown>): Promise<string> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'onion-theme-'));
@@ -162,3 +163,38 @@ test('without a year, the chapter paints from its own inks', async () => {
     resolveTheme({ paletteCharacter: 'orchard' }).theme,
   );
 });
+
+// The app paints `seasonal` from a fixed hue per season, whatever the template's colors are:
+// MonthlyInkHarmony.seasonHue (InkPalette.swift), used by UnderlayThemeResolver.
+const SEASON_HUES = [
+  [[12, 1, 2], 212], [[3, 4, 5], 142], [[6, 7, 8], 32], [[9, 10, 11], 22],
+] as const;
+for (const [months, hue] of SEASON_HUES) {
+  for (const month of months) {
+    test(`seasonal in month ${month} paints the app's season hue ${hue}`, () => {
+      for (const templatePalette of [['#5E8C5A'], ['#C0374F', '#2E7C82'], []]) {
+        const { theme, warnings } = resolveTheme({ harmony: 'seasonal', month, varietyDial: 1, templatePalette });
+        const near = (hex: string, want: number) => {
+          const off = Math.abs(((hexToHsl(hex).h - want + 540) % 360) - 180);
+          assert.ok(off <= 2, `${hex} is ${off.toFixed(1)} degrees from ${want % 360}`);
+        };
+        near(theme.text, hue);
+        near(theme.accent, hue);
+        near(theme.serif, hue + 30); // the app's secondary
+        theme.banners.forEach((b, i) => near(b, hue + [0, 30, 180][i]));
+        assert.equal(theme.banners.length, 3);
+        assert.deepEqual(warnings, []); // the template plays no part, so nothing fell back
+        // White labels sit on the banner pills; text sits on paper.
+        for (const b of theme.banners) assert.ok(contrastRatioHex(b, '#FFFFFF') >= 4.5, `pill ${b}`);
+        for (const t of [theme.text, theme.serif, theme.accent]) {
+          assert.ok(contrastRatioHex(t, '#FFFEFB') >= 4.5, `text ${t}`);
+        }
+        // The app's mutedText (#170): no strong yellow or olive in the 35-90 degree band.
+        for (const c of [theme.serif, ...theme.banners]) {
+          const { h, s } = hexToHsl(c);
+          assert.ok(h < 35 || h > 90 || s <= 0.28, `${c} reads as mustard`);
+        }
+      }
+    });
+  }
+}

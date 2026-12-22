@@ -404,7 +404,7 @@ export function resolveTheme(input?: ThemeInput | string): ResolvedTheme {
     const variety = t.varietyDial ?? 0.6; // the app's default too (#63)
     const month = t.month ?? new Date().getMonth() + 1;
     const base = t.templatePalette ?? [];
-    if (base.length === 0) {
+    if (base.length === 0 && harmony !== "seasonal") {
       warnings.push(
         `theme: no template palette to harmonise to — used the Onionskin sticker palette.`,
       );

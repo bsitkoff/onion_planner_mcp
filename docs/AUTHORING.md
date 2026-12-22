@@ -162,7 +162,7 @@ the same names on the call to **override** for a single day.
 
 | Param | Values | What it does |
 |---|---|---|
-| `harmony` | `match` · `complement` · `warm` · `cool` · `seasonal` | Derives the day's palette from the **template's own colours** (the server samples `template.palette` for you — you don't pass colours). `match` uses the template's swatches; `complement` plays off its dominant hue; `warm`/`cool` bias; `seasonal` nudges toward the season of the chapter's `month`, else the page's date, else today. Empty-palette (a minimal template) → the Onionskin sticker palette + a warning. |
+| `harmony` | `match` · `complement` · `warm` · `cool` · `seasonal` | Derives the day's palette from the **template's own colours** (the server samples `template.palette` for you — you don't pass colours). `match` uses the template's swatches; `complement` plays off its dominant hue; `warm`/`cool` bias; `seasonal` ignores the template and paints the season's own colour (winter blue, spring green, summer amber, autumn rust), from the chapter's `month`, else the page's date, else today. For the others, an empty palette (a minimal template) → the Onionskin sticker palette + a warning. |
 | `varietyDial` | `0`…`1` | How much the surface rotates: `0` steady (one quiet accent, underline headings) … `1` surprising (fuller palette, banner pills). |
 | `fontPersonality` | `clean` · `handwritten` · `editorial` | AI-text voice only (orthogonal to colour): `clean` = the default Mulish/Newsreader; `handwritten` = Caveat/Fredoka; `editorial` = Newsreader-led. |
 
@@ -171,7 +171,7 @@ which writes the chapter's `.folder.json → theme`), and you only pass theme pa
 day wants to deviate. `set_chapter_theme` also takes an explicit **`accent`** hex (e.g.
 `#7B5EA7`) that tints body text / markers / banners for the whole chapter — the way to make e.g.
 lavender to-dos a default, since no named preset is lavender and `harmony` only derives from the
-template's own colours. A per-call `harmony`/preset still overrides it, and per-day exact colour
+template's own colours or the season. A per-call `harmony`/preset still overrides it, and per-day exact colour
 is a line's `fill`. Set on a **chapter**, `varietyDial` only tunes a `harmony`, and `match`/`complement`
 on a template with no mid-toned colour (pale pastels don't count), or `seasonal` on a month chapter, leaves the chapter's own inks
 (the app's `FORMAT.md §4`). Derived text is always floored dark enough to read on the

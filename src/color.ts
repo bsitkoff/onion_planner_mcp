@@ -353,12 +353,21 @@ export interface DerivedPalette {
   banners: string[];
 }
 
-/** Seasonal anchor hue by month (1–12): winter cool → spring green → summer teal → autumn amber. */
+/**
+ * Season hue by month (1–12), the app's `MonthlyInkHarmony.seasonHue` (InkPalette.swift).
+ * Change both or neither.
+ */
 function seasonalHue(month: number): number {
-  if (month === 12 || month <= 2) return 250; // winter — cool indigo
-  if (month <= 5) return 120; // spring — green
-  if (month <= 8) return 190; // summer — teal
-  return 32; // autumn — amber
+  if (month === 12 || month <= 2) return 212; // winter — icy blue
+  if (month <= 5) return 142; // spring — green
+  if (month <= 8) return 32; // summer — amber
+  return 22; // autumn — rust
+}
+
+/** The app's `mutedText` rule (#170): warm yellows read as clay or olive, never mustard gold. */
+function muteGoldBand(c: Hsl): Hsl {
+  const h = ((c.h % 360) + 360) % 360;
+  return h >= 35 && h <= 90 ? { ...c, s: Math.min(c.s, 0.26) } : c;
 }
 
 /**
@@ -370,7 +379,7 @@ function seasonalHue(month: number): number {
  *  - **match** — use the template's own swatches directly.
  *  - **complement** — the dominant hue's complement (+180°) plus two analogous accents.
  *  - **warm** / **cool** — bias every hue toward amber (~35°) / indigo (~215°).
- *  - **seasonal** — blend the dominant hue toward the season's anchor hue.
+ *  - **seasonal** — the season's own hue, as in the app; the template's colours play no part.
  *
  * Text/serif/accent are always floored dark (cream-legible); banners are banded so
  * white pill text reads. The result is deterministic for a given (base, harmony,
@@ -396,6 +405,7 @@ export function derivePalette(
   const dominant = seed[0];
 
   // Build the family of accent hues this harmony implies (before lightness shaping).
+  let body = dominant; // the colour body text is floored from
   let family: Hsl[];
   switch (harmony) {
     case "complement":
@@ -413,8 +423,14 @@ export function derivePalette(
       family = seed.map((c) => biasHue(c, 215));
       break;
     case "seasonal": {
-      const target = seasonalHue(month);
-      family = seed.map((c) => ({ ...c, h: blendHue(c.h, target, 0.5) }));
+      // The app's primary / secondary / accent (UnderlayThemeResolver.resolve).
+      const h = seasonalHue(month);
+      family = [
+        { h, s: 0.5, l: 0.42 },
+        { h: h + 30, s: 0.45, l: 0.45 },
+        { h: h + 180, s: 0.4, l: 0.44 },
+      ].map(muteGoldBand);
+      body = family[0];
       break;
     }
     case "match":
@@ -423,16 +439,21 @@ export function derivePalette(
       break;
   }
   // Saturation gets a gentle lift with variety so a "surprising" day reads bolder.
-  family = family.map((c) => ({ ...c, s: clamp01(c.s * (0.85 + 0.35 * v)) }));
+  // (Not `seasonal`: the app's saturations are fixed.)
+  if (harmony !== "seasonal") {
+    family = family.map((c) => ({ ...c, s: clamp01(c.s * (0.85 + 0.35 * v)) }));
+  }
 
   // Banner count scales with the variety dial: steady = 1 quiet accent, surprising = up to 4.
   const bannerCount = Math.max(1, Math.min(family.length, 1 + Math.round(v * 3)));
   const banners = family
     .slice(0, bannerCount)
-    .map((c) => hslToHex(bandLightness(c, BANNER_L_MIN, BANNER_L_MAX)));
+    .map((c) => bandLightness(c, BANNER_L_MIN, BANNER_L_MAX))
+    // The season colours are fixed, so make sure the white label reads on every one of them.
+    .map((c) => hslToHex(harmony === "seasonal" ? floorForContrast(c) : c));
 
   const accent = hslToHex(floorForContrast(family[0]));
-  const text = hslToHex(floorForContrast({ ...dominant, s: Math.min(dominant.s, 0.5) }));
+  const text = hslToHex(floorForContrast({ ...body, s: Math.min(body.s, 0.5) }));
   // The serif (quote) leans a touch warmer/colourful than body ink but still dark.
   const serif = hslToHex(floorForContrast(family[Math.min(1, family.length - 1)]));
   return { text, serif, accent, banners };

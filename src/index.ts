@@ -758,7 +758,7 @@ server.tool(
       .describe(
         "Adaptive palette strategy vs the template's own colours (sampled server-side): " +
           "'match' (use the template's swatches), 'complement', 'warm'/'cool' bias, " +
-          "'seasonal'. Overrides the chapter's theme default. Takes precedence over a " +
+          "'seasonal' (the season's own colour, whatever the template's). Overrides the chapter's theme default. Takes precedence over a " +
           "preset `theme` name. Ignored with raw `svg`.",
       ),
     varietyDial: z
@@ -996,7 +996,7 @@ server.tool(
     harmony: z
       .enum(["match", "complement", "warm", "cool", "seasonal"])
       .optional()
-      .describe("Adaptive palette strategy vs the template's own colours (see write_underlay)."),
+      .describe("Adaptive palette strategy vs the template's own colours, or the season's (see write_underlay)."),
     varietyDial: z
       .number()
       .min(0)

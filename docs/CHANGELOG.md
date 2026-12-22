@@ -7,6 +7,18 @@ roadmap holds only planned feature development (bugs/polish live on the
 
 ---
 
+## `seasonal` paints the app's season colours — 2026-12-22
+
+The server had its own season hues (250/120/190/32), blended halfway with the template's colours, so
+summer came out teal here and amber in the app. `harmony: "seasonal"` now uses the app's hues
+(`MonthlyInkHarmony.seasonHue`: winter 212, spring 142, summer 32, autumn 22) and its three-colour
+derivation, for a chapter theme or a per-call param. The template's colours no longer affect it, so
+the "no template palette" warning no longer fires for it. Yellows are muted to clay or olive as in
+the app, and every season's banner pill is dark enough for its white label. The hues match the app's;
+exact hexes can differ, because each writer has its own contrast shaping and colour roles.
+
+---
+
 ## Chapter themes: the smaller differences from the app — 2026-12-22
 
 From #73. **Pastel templates:** a chapter `match`/`complement` now asks the app's question, whether

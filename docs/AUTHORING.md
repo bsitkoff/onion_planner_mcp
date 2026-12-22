@@ -172,7 +172,9 @@ day wants to deviate. `set_chapter_theme` also takes an explicit **`accent`** he
 `#7B5EA7`) that tints body text / markers / banners for the whole chapter — the way to make e.g.
 lavender to-dos a default, since no named preset is lavender and `harmony` only derives from the
 template's own colours. A per-call `harmony`/preset still overrides it, and per-day exact colour
-is a line's `fill`. Derived text is always floored dark enough to read on the
+is a line's `fill`. Set on a **chapter**, `varietyDial` only tunes a `harmony`, and `match`/`complement`
+on a colourless template (or `seasonal` on a month chapter) leaves the chapter's own inks
+(the app's `FORMAT.md §4`). Derived text is always floored dark enough to read on the
 cream page — you don't need to check contrast. `harmony` takes precedence over a preset `theme`
 name. `chromeAccent` in the chapter theme is the chapter's accent colour (also the app's
 live/refreshing signal colour): here it becomes the default **washi-block tint**, so duration

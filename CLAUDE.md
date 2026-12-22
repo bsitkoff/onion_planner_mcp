@@ -127,7 +127,9 @@ pill, `underline` themes as a label + rule. The page mood is set two ways: a nam
 the app's `FORMAT.md §4` (`.folder.json → theme`). `write_underlay` reads the chapter theme as the
 **default** (and `read_page` surfaces it) and accepts **per-call overrides**; `harmony` derives the
 day's palette from the template's *own sampled colours* (`src/color.ts`), `fontPersonality` swaps
-fonts (orthogonal), `varietyDial` scales banner count + heading style. Gold is retired — the
+fonts (orthogonal), `varietyDial` scales banner count + heading style. Which palette a *chapter*
+theme picks must match the app; the cases are shared (`theme-parity.json` in the app's test
+fixtures, read by `test/theme-parity.ts`). Gold is retired — the
 default is a chapter's own ink palette, not a constraint — and the orchestrator is meant to pick the mood to fit the day (see
 `docs/AUTHORING.md`). So callers never compute
 coordinates; they reference a region name and a row index from

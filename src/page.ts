@@ -213,17 +213,19 @@ export async function resolveThemeInput(
       templatePalette,
     };
   }
-  // Same rule as the app's composer (UnderlayTheme.swift, #63): a chapter's explicit
-  // `harmony` forwards, except `seasonal` on a calendar chapter — its per-month ink table
-  // already IS the seasonal identity. A chapter `varietyDial` rides with a surviving
-  // harmony; on a paletteCharacter / calendar chapter with no harmony it is dropped, since
-  // here varietyDial alone would switch to the template-derived palette (in the app it only
-  // tunes the ink-palette path). A *per-call* adaptive param always forwards.
-  const chapterHarmony =
-    chapter?.harmony === "seasonal" && monthlyMonth !== undefined ? undefined : chapter?.harmony;
-  const ownIdentity = !!chapter?.paletteCharacter || monthlyMonth !== undefined;
+  // Same rule as the app's composer (the app's design/FORMAT.md §4, UnderlayTheme.swift, #63):
+  // a chapter's `harmony` applies, except where it has nothing to add and the chapter's own
+  // inks stand: `seasonal` on a calendar chapter (its month inks are already seasonal), and
+  // `match`/`complement` on a template with no colour to relate to. A chapter `varietyDial`
+  // only tunes a harmony; it never picks a palette, and here it would (`isAdaptive`), so it
+  // is dropped without one. A *per-call* adaptive param always forwards.
+  const hasNothingToAdd =
+    (chapter?.harmony === "seasonal" && monthlyMonth !== undefined) ||
+    ((chapter?.harmony === "match" || chapter?.harmony === "complement") &&
+      !templatePalette?.length);
+  const chapterHarmony = hasNothingToAdd ? undefined : chapter?.harmony;
   const chapterVariety =
-    chapterHarmony !== undefined || !ownIdentity ? chapter?.varietyDial : undefined;
+    (opts.harmony ?? chapterHarmony) !== undefined ? chapter?.varietyDial : undefined;
   return {
     name: opts.theme,
     harmony: opts.harmony ?? chapterHarmony,

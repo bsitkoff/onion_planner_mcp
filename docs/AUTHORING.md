@@ -162,7 +162,7 @@ the same names on the call to **override** for a single day.
 
 | Param | Values | What it does |
 |---|---|---|
-| `harmony` | `match` · `complement` · `warm` · `cool` · `seasonal` | Derives the day's palette from the **template's own colours** (the server samples `template.palette` for you — you don't pass colours). `match` uses the template's swatches; `complement` plays off its dominant hue; `warm`/`cool` bias; `seasonal` nudges toward the season. Empty-palette (a minimal template) → the Onionskin sticker palette + a warning. |
+| `harmony` | `match` · `complement` · `warm` · `cool` · `seasonal` | Derives the day's palette from the **template's own colours** (the server samples `template.palette` for you — you don't pass colours). `match` uses the template's swatches; `complement` plays off its dominant hue; `warm`/`cool` bias; `seasonal` nudges toward the season of the chapter's `month`, else the page's date, else today. Empty-palette (a minimal template) → the Onionskin sticker palette + a warning. |
 | `varietyDial` | `0`…`1` | How much the surface rotates: `0` steady (one quiet accent, underline headings) … `1` surprising (fuller palette, banner pills). |
 | `fontPersonality` | `clean` · `handwritten` · `editorial` | AI-text voice only (orthogonal to colour): `clean` = the default Mulish/Newsreader; `handwritten` = Caveat/Fredoka; `editorial` = Newsreader-led. |
 
@@ -173,7 +173,7 @@ day wants to deviate. `set_chapter_theme` also takes an explicit **`accent`** he
 lavender to-dos a default, since no named preset is lavender and `harmony` only derives from the
 template's own colours. A per-call `harmony`/preset still overrides it, and per-day exact colour
 is a line's `fill`. Set on a **chapter**, `varietyDial` only tunes a `harmony`, and `match`/`complement`
-on a colourless template (or `seasonal` on a month chapter) leaves the chapter's own inks
+on a template with no mid-toned colour (pale pastels don't count), or `seasonal` on a month chapter, leaves the chapter's own inks
 (the app's `FORMAT.md §4`). Derived text is always floored dark enough to read on the
 cream page — you don't need to check contrast. `harmony` takes precedence over a preset `theme`
 name. `chromeAccent` in the chapter theme is the chapter's accent colour (also the app's

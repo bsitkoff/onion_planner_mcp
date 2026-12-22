@@ -7,6 +7,20 @@ roadmap holds only planned feature development (bugs/polish live on the
 
 ---
 
+## Chapter themes: the smaller differences from the app — 2026-12-22
+
+From #73. **Pastel templates:** a chapter `match`/`complement` now asks the app's question, whether
+the template has a mid-toned colour (`templateAccents`: saturation above 0.20, lightness 0.22 to
+0.72), so a template with only pale pastels keeps the chapter's own inks. `read_page`'s
+`template.palette` still lists the pastels. **`seasonal`** paints the page's month (the chapter's
+`month`, else a `YYYY-MM-DD` page name, else today) instead of always today's. **Month chapters**
+need `year` and `month` for their month inks, as in the app; the `read_ink` permission rules still
+read `month` alone and are unchanged. Left as is: a chapter `varietyDial` without a `harmony` does
+nothing here, which the app's `design/FORMAT.md` §4 states as the rule. Tests:
+`test/theme-parity.ts`.
+
+---
+
 ## Chapter themes pick the same palette as the app — 2026-12-21
 
 Finishes #63. Two cases still differed from the app's composer: a chapter `varietyDial` with no

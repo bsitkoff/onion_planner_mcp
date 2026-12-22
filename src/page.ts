@@ -8,6 +8,7 @@ import { withPageLock } from "./lock.js";
 import { resolvePageRel, requireChapterRel, locationGateRetired } from "./paths.js";
 import {
   parseRegions,
+  templateAccents,
   parseViewBox,
   inspectTemplate,
   parseTemplateMeta,
@@ -79,14 +80,16 @@ export interface ChapterTheme {
 /**
  * The chapter-level `.folder.json` fields this server consumes, read leniently from a
  * page's parent folder. All optional — the contract says an absent/garbled folder file
- * degrades gracefully. `month` marks a **calendar chapter** (FORMAT.md §4); `permissions`
+ * degrades gracefully. `year` + `month` mark a **calendar chapter** (FORMAT.md §4); `permissions`
  * gates `read_ink` (`inkReadable`); `defaultTemplate` helps type-detect a reflection
  * chapter when no explicit permission is set.
  */
 export interface ChapterConfig {
   theme: ChapterTheme | null;
-  /** 1–12 when this is a calendar chapter; undefined otherwise. */
+  /** The declared `month` (1–12). A calendar chapter also needs `year`: see `isMonthChapter`. */
   month?: number;
+  /** Both `year` and `month` are set, the app's `FolderNode.isMonthChapter` (#73). */
+  isMonthChapter?: boolean;
   /** `permissions.inkReadable` — whether `read_ink` may read the user's handwriting. */
   inkReadable?: boolean;
   defaultTemplate?: string;
@@ -100,13 +103,14 @@ async function readChapterConfig(pageAbs: string): Promise<ChapterConfig> {
     const f = JSON.parse(raw) as Record<string, unknown>;
     const theme = f.theme && typeof f.theme === "object" ? (f.theme as ChapterTheme) : null;
     const month = typeof f.month === "number" && f.month >= 1 && f.month <= 12 ? f.month : undefined;
+    const isMonthChapter = month !== undefined && Number.isInteger(f.year);
     const perms =
       f.permissions && typeof f.permissions === "object"
         ? (f.permissions as Record<string, unknown>)
         : undefined;
     const inkReadable = typeof perms?.inkReadable === "boolean" ? perms.inkReadable : undefined;
     const defaultTemplate = typeof f.defaultTemplate === "string" ? f.defaultTemplate : undefined;
-    return { theme, month, inkReadable, defaultTemplate };
+    return { theme, month, isMonthChapter, inkReadable, defaultTemplate };
   } catch {
     return { theme: null };
   }
@@ -194,8 +198,14 @@ export async function resolveThemeInput(
 ): Promise<ThemeInput> {
   const config = await readChapterConfig(pageAbs);
   const chapter = config.theme;
-  const monthlyMonth = config.month;
-  const templatePalette = templateSvg ? inspectTemplate(templateSvg).palette : undefined;
+  const monthlyMonth = config.isMonthChapter ? config.month : undefined;
+  const accents = templateSvg ? templateAccents(templateSvg) : [];
+  const sampled = templateSvg ? inspectTemplate(templateSvg).palette : undefined;
+  // A dim colour can count for the app yet look near-grey to `inspectTemplate`.
+  const templatePalette = sampled?.length ? sampled : accents.length ? accents : sampled;
+  // The month `seasonal` paints, as in the app's `LibraryStore.underlayTarget`: the chapter's,
+  // else the page's own date, else (undefined) today's.
+  const month = config.month ?? monthOfDayPage(pageAbs);
   const callAdaptive =
     opts.harmony !== undefined ||
     opts.varietyDial !== undefined ||
@@ -222,7 +232,7 @@ export async function resolveThemeInput(
   const hasNothingToAdd =
     (chapter?.harmony === "seasonal" && monthlyMonth !== undefined) ||
     ((chapter?.harmony === "match" || chapter?.harmony === "complement") &&
-      !templatePalette?.length);
+      accents.length === 0);
   const chapterHarmony = hasNothingToAdd ? undefined : chapter?.harmony;
   const chapterVariety =
     (opts.harmony ?? chapterHarmony) !== undefined ? chapter?.varietyDial : undefined;
@@ -238,7 +248,15 @@ export async function resolveThemeInput(
     customInk2: chapter?.customInk2,
     chromeAccent: chapter?.chromeAccent,
     templatePalette,
+    month,
   };
+}
+
+/** The month (1–12) of a plain `YYYY-MM-DD` day page; undefined for any other folder name. */
+function monthOfDayPage(pageAbs: string): number | undefined {
+  const m = /^\d{4}-(\d{2})-\d{2}$/.exec(path.basename(pageAbs));
+  const month = m ? Number(m[1]) : 0;
+  return month >= 1 && month <= 12 ? month : undefined;
 }
 
 export type AiStatus = "empty" | "refreshing" | "ready";

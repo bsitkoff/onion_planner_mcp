@@ -1,4 +1,5 @@
 import { XMLParser } from "fast-xml-parser";
+import { hexToHsl } from "./color.js";
 
 /**
  * Who fills a region — the ownership/behavior axis, orthogonal to its geometry (a
@@ -165,6 +166,23 @@ function isNeutral(hex: string): boolean {
   const max = Math.max(r, g, b);
   const min = Math.min(r, g, b);
   return max - min < 28 || min > 225 || max < 30;
+}
+
+/**
+ * The template's colours that the app counts when it asks "does this template have a colour of
+ * its own?" for `match`/`complement` (#73). Same bounds as `TemplatePalette.dominantHue` in the
+ * app's UnderlayTheme.swift: mid-toned only, so a template with just pale pastels has none.
+ * `TemplateInfo.palette` is wider on purpose: it lists pastels too, as colours to work with.
+ */
+export function templateAccents(templateSvg: string): string[] {
+  const accents = new Set<string>();
+  for (const m of templateSvg.matchAll(/(?:fill|stroke)\s*=\s*"(#[0-9a-fA-F]{3,6})"/g)) {
+    const hex = normalizeHex(m[1]);
+    if (!hex) continue;
+    const { s, l } = hexToHsl(hex);
+    if (s > 0.2 && l > 0.22 && l < 0.72) accents.add(hex);
+  }
+  return [...accents];
 }
 
 /**

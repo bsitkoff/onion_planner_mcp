@@ -364,7 +364,7 @@ export interface ThemeInput {
    * `Theme.washiTint`, the default duration-block tint, on every resolution path.
    */
   chromeAccent?: string;
-  /** Current month (1–12) for `seasonal` harmony; defaults to the real month. */
+  /** The page's month (1–12) for `seasonal` harmony; defaults to today's. */
   month?: number;
 }
 

@@ -1851,6 +1851,7 @@ async function main() {
   const monthFolderFile = path.join(root, "Shared", "Monthly", ".folder.json");
   const monthFolderOrig = await fs.readFile(monthFolderFile, "utf8").catch(() => "{}");
   const monthFolder = JSON.parse(monthFolderOrig || "{}");
+  monthFolder.year = 2026; // a month chapter needs both, as in the app (#73)
   monthFolder.month = 2;
   await fs.writeFile(monthFolderFile, JSON.stringify(monthFolder, null, 2) + "\n");
   const febPage = await readPage(root, monthly);

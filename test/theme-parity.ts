@@ -80,3 +80,85 @@ test('a per-call harmony keeps the chapter varietyDial', async () => {
   assert.equal(t.harmony, 'warm');
   assert.equal(t.varietyDial, 0.2);
 });
+
+// Issue #73: the smaller differences left after #63. App side: TemplatePalette.dominantHue
+// (UnderlayTheme.swift), LibraryStore.underlayTarget, FolderNode.isMonthChapter.
+const svgOf = (...fills: string[]) =>
+  `<svg viewBox="0 0 10 10" xmlns="http://www.w3.org/2000/svg">${fills
+    .map((f) => `<rect width="5" height="5" fill="${f}"/>`).join('')}</svg>`;
+
+for (const harmony of ['match', 'complement'] as const) {
+  test(`${harmony} on a template with only pale pastels keeps the chapter inks`, async () => {
+    const page = await chapter({ theme: { paletteCharacter: 'orchard', harmony, varietyDial: 0.9 } });
+    // Saturated enough, but lighter than the app's 0.72 lightness limit.
+    const t = await resolveThemeInput(page, svgOf('#F2B8CC', '#F1E4C2'), {});
+    assert.equal(t.harmony, undefined);
+    assert.deepEqual(resolveTheme(t).theme, resolveTheme({ paletteCharacter: 'orchard' }).theme);
+  });
+}
+
+test('one mid-toned color among pastels is enough for match', async () => {
+  const page = await chapter({ theme: { harmony: 'match' } });
+  assert.equal((await resolveThemeInput(page, svgOf('#F2B8CC', '#5E8C5A'), {})).harmony, 'match');
+});
+
+test('a dim color the app counts is harmonised to, not swapped for the sticker palette', async () => {
+  // saturation 0.21, lightness 0.24: colored to the app, near-grey by the raw channel spread
+  const page = await chapter({ theme: { harmony: 'match' } });
+  const t = await resolveThemeInput(page, svgOf('#4A3D30'), {});
+  assert.equal(t.harmony, 'match');
+  assert.deepEqual(t.templatePalette, ['#4a3d30']);
+  assert.deepEqual(resolveTheme(t).warnings, []);
+});
+
+test('a per-call match on a pastel template still applies', async () => {
+  const page = await chapter({ theme: {} });
+  const t = await resolveThemeInput(page, svgOf('#F2B8CC'), { harmony: 'match' });
+  assert.equal(t.harmony, 'match');
+  assert.deepEqual(t.templatePalette, ['#f2b8cc']);
+});
+
+async function pageNamed(folder: Record<string, unknown>, name: string): Promise<string> {
+  const page = path.join(path.dirname(await chapter(folder)), name);
+  await fs.mkdir(page);
+  return page;
+}
+
+test("seasonal uses the page's month, not today's", async () => {
+  const theme = { harmony: 'seasonal' };
+  const seen = new Set<string>();
+  for (const [name, month] of [['2026-01-15', 1], ['2026-04-15', 4], ['2026-07-15', 7], ['2026-10-15', 10]] as const) {
+    const t = await resolveThemeInput(await pageNamed({ theme }, name), svgOf('#5E8C5A'), {});
+    assert.equal(t.month, month);
+    seen.add(resolveTheme(t).theme.accent);
+  }
+  assert.equal(seen.size, 4); // whatever today is, each season paints differently
+});
+
+test("a per-call seasonal uses the page's month too", async () => {
+  const t = await resolveThemeInput(await pageNamed({}, '2026-04-15'), null, { harmony: 'seasonal' });
+  assert.equal(t.month, 4);
+});
+
+test('seasonal falls back to today on a page without a plain date name, as in the app', async () => {
+  for (const name of ['packing-list', '2026-04-15-2', '2026-13-01']) {
+    const t = await resolveThemeInput(await pageNamed({ theme: { harmony: 'seasonal' } }, name), null, {});
+    assert.equal(t.month, undefined, name);
+  }
+});
+
+test('a chapter with a month but no year is an ordinary chapter', async () => {
+  const theme = { paletteCharacter: 'orchard', harmony: 'seasonal' };
+  const t = await resolveThemeInput(await pageNamed({ month: 7, theme }, '2026-01-15'), null, {});
+  assert.equal(t.monthlyMonth, undefined);
+  assert.equal(t.harmony, 'seasonal');
+  assert.equal(t.month, 7); // the app takes the chapter's month before the page's
+});
+
+test('without a year, the chapter paints from its own inks', async () => {
+  const page = await chapter({ month: 7, theme: { paletteCharacter: 'orchard' } });
+  assert.deepEqual(
+    resolveTheme(await resolveThemeInput(page, null, {})).theme,
+    resolveTheme({ paletteCharacter: 'orchard' }).theme,
+  );
+});

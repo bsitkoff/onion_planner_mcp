@@ -5,6 +5,9 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { spawn, execFile } from "node:child_process";
 import { withPageLock } from "./lock.js";
+import { lookup } from "node:dns/promises";
+import { BlockList, isIP } from "node:net";
+import { XMLValidator } from "fast-xml-parser";
 import { parseConfig, readOrAbsent } from "./config.js";
 import { resolvePageRel, requireChapterRel, locationGateRetired } from "./paths.js";
 import {
@@ -299,7 +302,7 @@ export interface Manifest {
   modified?: string;
   size?: [number, number];
   layers?: {
-    ai?: { file: string; z?: number; status?: AiStatus; updated?: string };
+    ai?: { file: string; z?: number; status?: AiStatus; updated?: string; userEdited?: boolean };
     [k: string]: any;
   };
   [k: string]: any;
@@ -356,7 +359,13 @@ async function atomicWriteAll(writes: FileWrite[]): Promise<void> {
       await sweepStaleTmp(absFile);
       const tmp = `${absFile}.tmp-${process.pid}-${tmpCounter++}`;
       staged.push({ tmp, absFile });
-      await fs.writeFile(tmp, content); // string defaults to utf8; Uint8Array writes bytes
+      const handle = await fs.open(tmp, "w");
+      try {
+        await handle.writeFile(content); // string defaults to utf8; Uint8Array writes bytes
+        await handle.sync(); // or a crash after the rename can leave an empty file
+      } finally {
+        await handle.close();
+      }
     }
     for (const { tmp, absFile } of staged) await fs.rename(tmp, absFile);
   } catch (e) {
@@ -374,6 +383,7 @@ export async function atomicWrite(absFile: string, content: string | Uint8Array)
 const MEDIA_AI = path.join("media", "ai");
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024; // hard cap per image (iCloud-sync hygiene)
 const WARN_IMAGE_BYTES = 512 * 1024; // soft warning threshold
+const MAX_SOURCE_IMAGE_BYTES = 20 * 1024 * 1024; // a local source, before `maxDimension` shrinks it
 const WARN_IMAGE_DIMENSION = 1536; // px guideline the docs promise — warn, don't block
 // Ceiling on the pixels a `maxDimension` downscale will decode (≈128 MB as RGBA). Far
 // above any planner art; exists only so deferring the byte cap can't be turned into an
@@ -577,6 +587,40 @@ async function readBodyCapped(res: Response): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
+const PRIVATE_NETS = new BlockList();
+for (const [net, bits] of [
+  ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
+  ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.168.0.0", 16],
+] as const) PRIVATE_NETS.addSubnet(net, bits, "ipv4");
+for (const [net, bits] of [["::", 127], ["fc00::", 7], ["fe80::", 10]] as const) {
+  PRIVATE_NETS.addSubnet(net, bits, "ipv6");
+}
+
+/** Refuse anything but HTTPS to a public host. Names are resolved only for a real request. */
+async function assertPublicHttps(url: URL, resolve: boolean): Promise<void> {
+  if (url.protocol !== "https:") throw new Error("Only HTTPS URLs are supported.");
+  const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  const refused = new Error(`Refusing ${url.hostname}: not a public host.`);
+  if (/(^|\.)(localhost|local)$/i.test(host)) throw refused;
+  const addresses = isIP(host) ? [host] : resolve ? (await lookup(host, { all: true })).map((a) => a.address) : [];
+  const isPrivate = (a: string) => PRIVATE_NETS.check(a, isIP(a) === 6 ? "ipv6" : "ipv4");
+  if (addresses.some(isPrivate)) throw refused;
+}
+
+/** `fetch` that re-checks every redirect, so a public URL can't lead somewhere private. */
+async function fetchPublic(url: string, signal: AbortSignal, impl?: typeof fetch): Promise<Response> {
+  let next = new URL(url);
+  for (let hop = 0; hop <= 5; hop++) {
+    await assertPublicHttps(next, !impl);
+    const res = await (impl ?? fetch)(next.href, { signal, redirect: "manual" });
+    const location = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
+    if (!location) return res;
+    await res.body?.cancel();
+    next = new URL(location, next);
+  }
+  throw new Error("Too many redirects fetching image.");
+}
+
 /**
  * Fetch an image from an HTTPS URL and save it to a temp file.
  * Returns the local path (suitable for `images[].path` in write_underlay), the
@@ -600,7 +644,7 @@ export async function fetchImageToTemp(
   const signal = AbortSignal.timeout(timeoutMs); // covers the body as well as the headers
   let buf: Buffer;
   try {
-    const res = await (deps.fetchImpl ?? fetch)(url, { signal });
+    const res = await fetchPublic(url, signal, deps.fetchImpl);
     if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText} fetching image.`);
     buf = await readBodyCapped(res);
   } catch (e) {
@@ -750,6 +794,14 @@ async function resolveImages(
       let buf: Buffer;
       if (img.path !== undefined) {
         const fileSrc = await resolveImagePath(libraryRoot, region.region, img.path);
+        // Before reading: a pipe would hang the call, a huge file would fill memory.
+        const stat = await fs.stat(fileSrc).catch(() => null);
+        if (stat && (!stat.isFile() || stat.size > MAX_SOURCE_IMAGE_BYTES)) {
+          throw new Error(
+            `image in region "${region.region}": "${img.path}" must be a regular file of at most ` +
+              `${MAX_SOURCE_IMAGE_BYTES / 1024 / 1024} MB.`,
+          );
+        }
         try {
           buf = await fs.readFile(fileSrc);
         } catch {
@@ -985,6 +1037,12 @@ function flattenOntoColor(
   return { width: img.width, height: img.height, pixels: out };
 }
 
+/** The `media/ai/` file names an svg's `href` / `xlink:href` attributes point at. */
+function mediaRefs(svg: string): Set<string> {
+  const refs = svg.matchAll(/href\s*=\s*(?:"media\/ai\/([^"]+)"|'media\/ai\/([^']+)')/g);
+  return new Set([...refs].map((m) => m[1] ?? m[2]));
+}
+
 /** Delete any file in `media/ai/` not referenced by an href in the final ai.svg. */
 async function gcOrphanMedia(pageAbs: string, svg: string): Promise<void> {
   const mediaAiAbs = path.join(pageAbs, MEDIA_AI);
@@ -994,7 +1052,7 @@ async function gcOrphanMedia(pageAbs: string, svg: string): Promise<void> {
   } catch {
     return; // no media/ai folder → nothing to GC
   }
-  const refs = new Set([...svg.matchAll(/href="media\/ai\/([^"]+)"/g)].map((m) => m[1]));
+  const refs = mediaRefs(svg);
   for (const f of entries) {
     // A `.tmp-` file may be another server process's write in progress; atomicWriteAll and
     // sweepStaleTmp clean those up.
@@ -1015,7 +1073,7 @@ async function validateImageHrefs(
   svg: string,
   resolvedFiles: Set<string>,
 ): Promise<WarningDetail[]> {
-  const refs = new Set([...svg.matchAll(/href="media\/ai\/([^"]+)"/g)].map((m) => m[1]));
+  const refs = mediaRefs(svg);
   if (refs.size === 0) return [];
   let onDisk = new Set<string>();
   try {
@@ -1284,7 +1342,8 @@ export async function readPage(
   const manifest = await readManifest(abs, rel);
   const templateSvg = await readIfExists(path.join(abs, "template.svg"));
   const stickersSvg = await readIfExists(path.join(abs, "stickers.svg"));
-  const aiSvg = await readIfExists(path.join(abs, "ai.svg"));
+  // Unreadable must not read as "no underlay": the caller would then replace one it never saw.
+  const aiSvg = await readOrAbsent(path.join(abs, "ai.svg"));
   const regions = templateSvg ? parseRegions(templateSvg, manifest.template) : [];
   const size = pageSize(manifest, templateSvg);
   const theme = await readChapterTheme(abs);
@@ -1344,6 +1403,7 @@ export async function assertInkReadable(
 ): Promise<{ abs: string; manifest: Manifest }> {
   const abs = resolvePageRel(root, rel);
   const manifest = await readManifest(abs, rel); // confirms it's a real page
+  await refuseSymlinks(root, abs, tool);
   const config = await readChapterConfig(abs);
   if (!resolveInkReadable(config, manifest, locationGateRetired(root))) {
     throw new Error(
@@ -1353,6 +1413,21 @@ export async function assertInkReadable(
     );
   }
   return { abs, manifest };
+}
+
+/**
+ * The permission is read from the chapter named in the path, so a symlinked page or layer
+ * could borrow an open chapter's permission to show a closed one's handwriting.
+ */
+async function refuseSymlinks(root: string, abs: string, tool: string): Promise<void> {
+  const expected = path.join(await fs.realpath(root), path.relative(root, abs));
+  const layers = ["template.svg", "ai.svg", "stickers.svg", "ink.svg"];
+  const linked = await Promise.all(
+    layers.map((f) => fs.lstat(path.join(abs, f)).then((s) => s.isSymbolicLink(), () => false)),
+  );
+  if ((await fs.realpath(abs)) !== expected || linked.includes(true)) {
+    throw new Error(`${tool} refused: this page is reached through a symlink.`);
+  }
 }
 
 /**
@@ -1652,6 +1727,20 @@ export async function writeUnderlay(
     const hrefDetails = await validateImageHrefs(abs, svg, resolvedFiles);
     warnings.push(...hrefDetails.map((d) => d.message));
     warningDetails.push(...hrefDetails);
+
+    // The app drops the whole AI layer when it can't parse the file.
+    const valid = XMLValidator.validate(svg);
+    if (valid !== true) {
+      throw new Error(
+        `the resulting ai.svg is not well-formed (${valid.err.msg}, line ${valid.err.line}) — ` +
+          "nothing was written. Fix the raw `svg` (escape & and <, close every tag).",
+      );
+    }
+    if ((await readManifest(abs, rel)).layers?.ai?.userEdited) {
+      const message = "the user had hand-edited this underlay; this write replaces their edits.";
+      warnings.push(message);
+      warningDetails.push({ code: "user_edited_underlay_replaced", severity: "warning", message });
+    }
 
     const bytes = Buffer.byteLength(svg);
     if (opts.dryRun) {

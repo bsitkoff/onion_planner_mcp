@@ -71,6 +71,27 @@ test('refuses a chapter whose ink is private, whichever layers are asked for', a
   assert.equal(existsSync(path.join(r.dir, 'args')), false, 'the renderer never ran');
 });
 
+// A therapy chapter like Katie's: closed by its type before the app migrated the library, and
+// closed afterwards unless the user opened it. A missing or garbled permission is never a yes.
+for (const [name, migrated, folder] of [
+  ['reflection chapter with no permission set, library not migrated', false, { title: 'Katie', defaultTemplate: 'reflection' }],
+  ['reflection chapter with no permission set, library migrated', true, { title: 'Katie', defaultTemplate: 'reflection' }],
+  ['ordinary chapter with no permission set, library migrated', true, { title: 'Notes' }],
+  ['garbled permission, library migrated', true, { title: 'Katie', permissions: { inkReadable: 'yes' } }],
+  ['unreadable .folder.json, library migrated', true, null],
+] as const) {
+  test(`closed to AI: ${name}`, async () => {
+    const { root } = await library();
+    if (!migrated) await fs.rm(path.join(root, INK_PERMISSIONS_MARKER));
+    await fs.writeFile(path.join(root, 'Shared/Ch/.folder.json'), folder ? JSON.stringify(folder) : '{oops');
+    const r = await fakeRenderer();
+    for (const layers of [undefined, ['template'], ['ai'], ['stickers'], ['ink']] as any[]) {
+      await assert.rejects(renderPage(root, 'Shared/Ch/p1', { layers }, { rendererDir: r.dir }), /render_page refused/);
+    }
+    assert.equal(existsSync(path.join(r.dir, 'args')), false, 'the renderer never ran');
+  });
+}
+
 test('refuses paths outside the chapters', async () => {
   const { root } = await library();
   const r = await fakeRenderer();

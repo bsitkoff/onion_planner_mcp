@@ -71,13 +71,8 @@ template-geometry washi sizing ([#19](https://github.com/bsitkoff/onion_planner_
 and the chapter-derived palette ([#20](https://github.com/bsitkoff/onion_planner_mcp/issues/20))
 — **shipped 2026-07-09**; see `CHANGELOG.md`.
 
-Friction from the 2026-07-05 morning-run audit, ordered by leverage for the unattended
-nightly/morning runs:
-
-1. **Page preview render** — rasterize the composed page to a PNG temp path so an unattended
-   run can *see* what it wrote (every recent failure a human caught by eye would have been
-   visible); day-end wants the same composite for ink cross-checks. Rasterizer-dependency
-   decision lives in the issue. [#7](https://github.com/bsitkoff/onion_planner_mcp/issues/7)
+**Shipped 2026-12-22:** page preview render — `render_page` returns a page as an image —
+[#58](https://github.com/bsitkoff/onion_planner_mcp/issues/58); see `CHANGELOG.md`.
 
 **Shipped 2026-07-09:** region recommended-image-size signal — `read_page`'s `imageFloor`
 replaces the 35%-of-box heuristic behind `image_small_for_region` with a declared per-intent

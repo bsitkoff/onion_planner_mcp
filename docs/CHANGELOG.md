@@ -7,6 +7,19 @@ roadmap holds only planned feature development (bugs/polish live on the
 
 ---
 
+## `render_page`: a page as a picture — 2026-12-22
+
+`read_ink` returns stroke geometry, which a model can't read. `render_page` returns the page as an
+image, for transcribing handwriting and for an unattended run to check the underlay it just wrote
+([#58](https://github.com/bsitkoff/onion_planner_mcp/issues/58), which absorbed #7). `layers` picks
+what is drawn, `maxEdge` the size (default 1568 px, at most 2048); a picture over 700 KB comes back
+as a JPEG. Missing art and unparseable layers are listed in `warnings`. It honours the same gate as
+`read_ink`, for every layer. The drawing is the app repo's own `rmexport`, run on a temp copy of the
+page. **Setup, once per machine:** `npm run build:renderer`; until then the tool says so and
+everything else works as before.
+
+---
+
 ## `seasonal` paints the app's season colours — 2026-12-22
 
 The server had its own season hues (250/120/190/32), blended halfway with the template's colours, so

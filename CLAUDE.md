@@ -37,6 +37,7 @@ npm start          # run the server over stdio
 npm run call -- <tool> [args]   # dev CLI: drive any tool in a FRESH process (see below)
 npm run smoke      # copy fixtures → /tmp/onionskin-test and run the e2e test
 npx tsc --noEmit   # typecheck only (no output)
+npm run build:renderer   # compile the app's rasterizer into .renderer/ for render_page (once, and after the app's rendering or fonts change)
 npm run build      # tsc → emits to dist/ (gitignored); the server runs via tsx, so this is rarely needed
 ```
 
@@ -68,16 +69,17 @@ to exercise the MCP transport itself.
 
 | File | Role |
 |---|---|
-| `src/index.ts` | MCP server + the 11 tools (zod schemas, annotations, error handling). |
+| `src/index.ts` | MCP server + the 12 tools (zod schemas, annotations, error handling). |
 | `src/paths.ts` | Container resolution (`ONIONSKIN_CONTAINER` or default iCloud path) + the **path-safety guard** (`resolvePageRel`: must be under a reachable book folder — `bookFolders`: `Shared/`, plus `Private/` once the app's `.ink-permissions-v1.json` marker exists — no traversal, never root content) + `chapterRel` (chapter name/path → folder). |
 | `src/library.ts` | `requireLibrary` (existence + setup-guide error), chapter/page discovery. |
 | `src/template.ts` | Parse `template.svg` → `Region[]` geometry (transform, rect, rows/cols, ruled-line positions) with `fast-xml-parser`. |
 | `src/svg.ts` | Compose `ai.svg` from structured region input (text lines, `calendar` grid, `<image>` placement); `imageDims` header parse; the default (no-theme) underlay palette (a chapter's own resolved ink palette, gold retired); per-region font/size/weight defaults; theme resolution (named presets + adaptive `{harmony,varietyDial,fontPersonality}` param block → `Theme`). |
 | `src/color.ts` | Pure colour helpers (hex↔HSL, hex↔OKLab) + `harmony` palette derivation from the template's sampled colours, with a lightness floor on derived text so it reads on cream. The underlay lift (`liftForUnderlay = 0.14`) steps **OKLCH lightness** (perceptual); `monthlyInks` holds the 12 confirmed per-month palettes. No deps. |
+| `src/render.ts` | `render_page`: copies a page's layers to a temp folder and runs the app repo's `rmexport` on the copy (never on the library). Don't grow an SVG renderer here. The binary and fonts live in gitignored `.renderer/`. |
 | `src/lock.ts` | `withPageLock`: the per-page, cross-process write lock. |
 | `src/page.ts` | Read a page, **atomic** ai.svg + `media/ai/` image writes (`resolveImages`/`gcOrphanMedia`), manifest status flips, `create_page`. |
 
-The 11 tools (all in `src/index.ts`): `get_library`, `list_pages`, `read_page`, `read_ink`,
+The 12 tools (all in `src/index.ts`): `get_library`, `list_pages`, `read_page`, `read_ink`, `render_page`,
 `write_underlay`, `set_underlay_status`, `clear_underlay`, `create_page`, `set_chapter_theme`,
 `set_habits`, `fetch_image`. Only six mutate the library (`write_underlay`, `set_underlay_status`,
 `clear_underlay`, `create_page`, `set_chapter_theme` — which writes only the chapter's

@@ -1305,6 +1305,25 @@ export async function readPage(
   };
 }
 
+/** The gate for every tool that can show the user's handwriting. Throws when the ink is private. */
+export async function assertInkReadable(
+  root: string,
+  rel: string,
+  tool: string,
+): Promise<{ abs: string; manifest: Manifest }> {
+  const abs = resolvePageRel(root, rel);
+  const manifest = await readManifest(abs, rel); // confirms it's a real page
+  const config = await readChapterConfig(abs);
+  if (!resolveInkReadable(config, manifest, locationGateRetired(root))) {
+    throw new Error(
+      `${tool} refused: this chapter's ink is private ` +
+        `(permissions.inkReadable = false in its .folder.json). The AI may still write the ` +
+        `underlay (ungated) — it just can't read the user's handwriting here.`,
+    );
+  }
+  return { abs, manifest };
+}
+
 /**
  * Read a page's ink layer (the user's handwriting) without touching anything.
  *
@@ -1318,16 +1337,7 @@ export async function readInk(
   rel: string,
   includeStrokeData = false,
 ): Promise<{ page: string; inkSvg: string | null }> {
-  const abs = resolvePageRel(root, rel);
-  const manifest = await readManifest(abs, rel); // confirms it's a real page
-  const config = await readChapterConfig(abs);
-  if (!resolveInkReadable(config, manifest, locationGateRetired(root))) {
-    throw new Error(
-      `read_ink refused: this chapter's ink is private ` +
-        `(permissions.inkReadable = false in its .folder.json). The AI may still write the ` +
-        `underlay (ungated) — it just can't read the user's handwriting here.`,
-    );
-  }
+  const { abs } = await assertInkReadable(root, rel, "read_ink");
   let inkSvg = await readIfExists(path.join(abs, "ink.svg"));
   if (inkSvg && !includeStrokeData) {
     inkSvg = inkSvg.replace(/\s+data-stroke="[^"]*"/g, "");

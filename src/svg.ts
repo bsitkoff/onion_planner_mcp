@@ -866,6 +866,7 @@ function escapeXml(s: string): string {
   // an unescaped `"` would end the attribute and leave malformed XML the app's
   // parser rejects wholesale (an invisible AI layer).
   return s
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, "") // not allowed in XML; a pasted title can carry one
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -2664,6 +2665,7 @@ export function mergeRegions(
   size: [number, number],
   boxes: Map<string, Box> = new Map(),
   regionNames: Set<string> = new Set(boxes.keys()),
+  keepPictures: Set<string> = new Set(),
 ): MergeResult {
   const [w, h] = size;
   const existing = topLevelNodes(existingSvg ?? "");
@@ -2676,6 +2678,20 @@ export function mergeRegions(
   for (const n of fresh) {
     if (n.region === null) continue;
     byName.set(n.region, [...(byName.get(n.region) ?? []), n.text]);
+  }
+
+  // A rewrite that says nothing about pictures keeps the ones this server put there. Only a
+  // `transform` group on both sides, so their local coordinates still mean the same place.
+  const moved = (n: SvgNode) => /\stransform\s*=/.test(n.open);
+  for (const name of keepPictures) {
+    const old = existing.filter((n) => n.region === name && moved(n));
+    const pictures = old.flatMap((n) => n.text.match(IMAGE_RE) ?? []);
+    const next = fresh.find((n) => n.region === name && moved(n));
+    if (!next || pictures.length === 0 || next.text.endsWith("/>")) continue;
+    const texts = byName.get(name)!;
+    const at = texts.indexOf(next.text);
+    // First in the group, so the new text draws over it.
+    texts[at] = next.open + pictures.join("") + next.text.slice(next.open.length);
   }
 
   const discardedExisting =
@@ -2720,6 +2736,9 @@ export function mergeRegions(
     ),
   };
 }
+
+/** A self-closing `<image/>`, the only form this server writes. */
+const IMAGE_RE = /<image\b(?:[^<>"']|"[^"]*"|'[^']*')*\/>/g;
 
 /** Where a node starts: the first element in it that states a position. */
 function anchorOf(text: string): [number, number] | null {

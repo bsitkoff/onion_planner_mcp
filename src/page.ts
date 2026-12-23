@@ -598,6 +598,11 @@ for (const [net, bits] of [["::", 127], ["fc00::", 7], ["fe80::", 10], ["64:ff9b
   PRIVATE_NETS.addSubnet(net, bits, "ipv6");
 }
 
+// Tailscale's IPv6 range sits inside fc00::/7; a MagicDNS name resolves to it and to 100.x.
+const TAILSCALE = new BlockList();
+TAILSCALE.addSubnet("fd7a:115c:a1e0::", 48, "ipv6");
+const isTailscale = (a: string) => isIP(a) === 6 && TAILSCALE.check(a, "ipv6");
+
 /** Refuse anything but HTTPS to a public host. Names are resolved only for a real request. */
 async function assertPublicHttps(url: URL, resolve: boolean): Promise<void> {
   if (url.protocol !== "https:") throw new Error("Only HTTPS URLs are supported.");
@@ -606,7 +611,7 @@ async function assertPublicHttps(url: URL, resolve: boolean): Promise<void> {
   if (/(^|\.)(localhost|local)$/i.test(host)) throw refused;
   const addresses = isIP(host) ? [host] : resolve ? (await lookup(host, { all: true })).map((a) => a.address) : [];
   const isPrivate = (a: string) => PRIVATE_NETS.check(a, isIP(a) === 6 ? "ipv6" : "ipv4");
-  if (addresses.some(isPrivate)) throw refused;
+  if (addresses.some((a) => isPrivate(a) && !isTailscale(a))) throw refused;
 }
 
 /** `fetch` that re-checks every redirect, so a public URL can't lead somewhere private. */
@@ -1367,7 +1372,7 @@ export async function readPage(
   const templateSvg = await readIfExists(path.join(abs, "template.svg"));
   const stickersSvg = await readIfExists(path.join(abs, "stickers.svg"));
   // Unreadable must not read as "no underlay": the caller would then replace one it never saw.
-  const aiSvg = await readLayerForMerge(path.join(abs, "ai.svg")).catch(() => {
+  const aiSvg = await readLayerForMerge(path.join(abs, "ai.svg"), { waitMs: 10_000 }).catch(() => {
     throw new Error(`"${rel}": ai.svg is unreadable or still in iCloud. Try again once it syncs.`);
   });
   const regions = templateSvg ? parseRegions(templateSvg, manifest.template) : [];
@@ -1737,7 +1742,11 @@ export async function writeUnderlay(
     let svg = fresh;
     if (opts.merge) {
       const existingAi = await readLayerForMerge(path.join(abs, "ai.svg"), deps.icloud);
-      const merged = mergeRegions(existingAi, fresh, size, mergeBoxes, regionNames);
+      // `images: []` removes a region's picture; leaving `images` out keeps it.
+      const keepPictures = new Set(
+        (opts.regions ?? []).filter((r) => r.images === undefined && !r.svg).map((r) => r.region),
+      );
+      const merged = mergeRegions(existingAi, fresh, size, mergeBoxes, regionNames, keepPictures);
       svg = merged.svg;
       for (const message of merged.replaced) {
         warnings.push(message);

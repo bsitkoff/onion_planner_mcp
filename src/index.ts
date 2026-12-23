@@ -729,7 +729,8 @@ server.tool(
             .optional()
             .describe(
               "AI-owned images to place in this region. Written to the page's media/ai/ " +
-                "folder and referenced from ai.svg; the app renders them under stickers + ink.",
+                "folder and referenced from ai.svg; the app renders them under stickers + ink. " +
+                "With `merge`, leaving this out keeps the region's current pictures; `[]` removes them.",
             ),
           startHour: z
             .number()

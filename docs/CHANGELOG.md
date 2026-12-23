@@ -20,6 +20,8 @@ Symlinked pages, nested chapters, malformed SVG, oversized local images and priv
 `fetch_image` URLs are now refused ([#83](https://github.com/bsitkoff/onion_planner_mcp/issues/83),
 [#84](https://github.com/bsitkoff/onion_planner_mcp/issues/84),
 [#85](https://github.com/bsitkoff/onion_planner_mcp/issues/85)).
+A `merge` that doesn't mention pictures keeps the region's art
+([#90](https://github.com/bsitkoff/onion_planner_mcp/issues/90)).
 
 ## `render_page`: a page as a picture — 2026-12-22
 

@@ -195,3 +195,29 @@ test('a template region, or a transformed group, is only replaced by name', () =
   const { svg } = mergeRegions(device, fresh('header', 'h'), SIZE, boxes, new Set(['header', 'ainotes']));
   assert.ok(svg.includes('BY NAME') && svg.includes('LOCAL'), svg);
 });
+
+test('a merge that says nothing about pictures keeps them; an empty list removes them', async () => {
+  const root = await library({
+    'Shared/C/p/template.svg': TEMPLATE,
+    'Shared/C/p/manifest.json': '{"size":[1024,1366],"layers":{"ai":{"file":"ai.svg","status":"ready"}}}',
+    'Shared/C/p/ai.svg':
+      '<svg viewBox="0 0 1024 1366"><g data-region="todo" transform="translate(40,300)">' +
+      '<image href="media/ai/art.png" x="1" y="2" width="3" height="4"/><text>old</text></g></svg>',
+    'Shared/C/p/media/ai/art.png': 'a',
+  });
+  const merge = (extra: object, text: string) =>
+    writeUnderlay(root, 'Shared/C/p', {
+      regions: [{ region: 'todo', lines: [{ text }], ...extra }],
+      status: 'ready',
+      merge: true,
+    });
+  await merge({}, 'mi\u000blk');
+  await merge({}, 'eggs');
+  const ai = await read(root, 'Shared/C/p/ai.svg');
+  assert.equal(ai.match(/media\/ai\/art\.png/g)?.length, 1);
+  assert.ok(ai.includes('eggs') && !ai.includes('>old<') && !ai.includes('milk'));
+  assert.equal(await read(root, 'Shared/C/p/media/ai/art.png'), 'a');
+  await merge({ images: [] }, 'done');
+  assert.ok(!(await read(root, 'Shared/C/p/ai.svg')).includes('art.png'));
+  await assert.rejects(read(root, 'Shared/C/p/media/ai/art.png'), /ENOENT/);
+});

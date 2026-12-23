@@ -1547,6 +1547,7 @@ export async function writeUnderlay(
   let warningDetails: WarningDetail[] = [];
   let media: FileWrite[] = [];
   const mergeBoxes = new Map<string, Box>();
+  const regionNames = new Set<string>();
   if (opts.svg !== undefined) {
     if (opts.merge) {
       throw new Error("`merge` is only supported with structured `regions`, not raw `svg`.");
@@ -1607,6 +1608,7 @@ export async function writeUnderlay(
     );
     media = imageResult.media;
     for (const r of regions) {
+      regionNames.add(r.name);
       if (r.width !== null && r.height !== null) {
         mergeBoxes.set(r.name, { x: r.x, y: r.y, width: r.width, height: r.height });
       }
@@ -1632,7 +1634,7 @@ export async function writeUnderlay(
     let svg = fresh;
     if (opts.merge) {
       const existingAi = await readLayerForMerge(path.join(abs, "ai.svg"), deps.icloud);
-      const merged = mergeRegions(existingAi, fresh, size, mergeBoxes);
+      const merged = mergeRegions(existingAi, fresh, size, mergeBoxes, regionNames);
       svg = merged.svg;
       for (const message of merged.replaced) {
         warnings.push(message);

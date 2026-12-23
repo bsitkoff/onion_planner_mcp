@@ -2653,14 +2653,17 @@ const MERGED_MARKER_RE = /\sdata-author\s*=\s*["']onionskin-device-merged["']/;
  * The app's device-author marker is swapped for one it doesn't match: that is what tells the
  * app an external author wrote here, so it doesn't overwrite this merge. The composer tags
  * nodes by role, not always by template region (`affirmation` inside `ainotes`), and leaves
- * some unnamed (the date heading, a month's cells). On such a file, a node anchored inside a
- * replaced region's box (`boxes`), and not inside a box of its own, is being replaced too.
+ * some unnamed (the date heading, a month's cells). On such a file, such a node anchored inside
+ * a replaced region's box (`boxes`) is being replaced too. A node named for one of the
+ * template's regions (`regionNames`) is only ever replaced by name, and one with a `transform`
+ * (everything this server writes) is never judged by position: its x/y are local.
  */
 export function mergeRegions(
   existingSvg: string | null,
   composed: string,
   size: [number, number],
   boxes: Map<string, Box> = new Map(),
+  regionNames: Set<string> = new Set(boxes.keys()),
 ): MergeResult {
   const [w, h] = size;
   const existing = topLevelNodes(existingSvg ?? "");
@@ -2697,7 +2700,9 @@ export function mergeRegions(
       place(n.region);
       continue;
     }
-    if (deviceAuthored && replacedByBox(n, byName.keys(), boxes)) {
+    const byPosition =
+      (n.region === null || !regionNames.has(n.region)) && !/\stransform\s*=/.test(n.open);
+    if (deviceAuthored && byPosition && replacedByBox(n, byName.keys(), boxes)) {
       if (/<image\b/.test(n.text)) lostPicture.add(n.region ?? "unnamed");
       continue;
     }
@@ -2727,13 +2732,12 @@ function anchorOf(text: string): [number, number] | null {
   return null;
 }
 
-/** Whether a device node sits in a region being replaced rather than in one of its own. */
+/** Whether a device node sits inside a region being replaced. */
 function replacedByBox(n: SvgNode, names: Iterable<string>, boxes: Map<string, Box>): boolean {
   const at = anchorOf(n.text);
   if (!at) return false;
   const holds = (b: Box | undefined) =>
     !!b && at[0] >= b.x && at[0] <= b.x + b.width && at[1] >= b.y && at[1] <= b.y + b.height;
-  if (n.region !== null && holds(boxes.get(n.region))) return false;
   for (const name of names) if (holds(boxes.get(name))) return true;
   return false;
 }

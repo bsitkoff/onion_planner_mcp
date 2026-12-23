@@ -17,6 +17,12 @@ the "no template palette" warning no longer fires for it. Yellows are muted to c
 the app, and every season's banner pill is dark enough for its white label. The hues match the app's;
 exact hexes can differ, because each writer has its own contrast shaping and colour roles.
 
+**Then `warm` and `cool` (#73).** Both nudged each template colour partway toward an anchor hue, so
+`cool` could come out rust, magenta and green. They now paint the app's hues
+(`UnderlayThemeResolver.themedHue`: warm 22, cool 205) with the same three-colour derivation.
+Left as is from #73: `match` on the Colorful daily template leads with rust here and purple in the
+app, and a chapter `varietyDial` without a `harmony` does nothing here (`FORMAT.md` §4).
+
 ---
 
 ## Chapter themes: the smaller differences from the app — 2026-12-22

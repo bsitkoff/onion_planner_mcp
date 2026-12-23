@@ -16,6 +16,10 @@ A config file that can't be read is no longer treated as missing, and `.folder.j
 app's on-device composer put in the other regions
 ([#80](https://github.com/bsitkoff/onion_planner_mcp/issues/80)). `create_page` leaves a folder
 that is still syncing alone ([#81](https://github.com/bsitkoff/onion_planner_mcp/issues/81)).
+Symlinked pages, nested chapters, malformed SVG, oversized local images and private-network
+`fetch_image` URLs are now refused ([#83](https://github.com/bsitkoff/onion_planner_mcp/issues/83),
+[#84](https://github.com/bsitkoff/onion_planner_mcp/issues/84),
+[#85](https://github.com/bsitkoff/onion_planner_mcp/issues/85)).
 
 ## `render_page`: a page as a picture — 2026-12-22
 

@@ -95,6 +95,15 @@ export function requireChapterRel(root: string, chapter: string): string {
         'Pass a chapter name like "2026-07" or "Daily" — Shared/ itself is not a chapter.',
     );
   }
+  // A chapter is never a page or inside one: that would nest a page in a page, or drop a
+  // `.folder.json` among its layers.
+  const segments = rel.split("/");
+  for (let i = 2; i <= segments.length; i++) {
+    const dir = path.join(root, ...segments.slice(0, i));
+    if (["manifest.json", ".manifest.json.icloud"].some((f) => fs.existsSync(path.join(dir, f)))) {
+      throw new Error(`"${rel}" is a page, or inside one — \`chapter\` must name a chapter.`);
+    }
+  }
   return rel;
 }
 

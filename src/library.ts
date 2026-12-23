@@ -206,6 +206,7 @@ export async function listPages(
   pendingDownload?: string[],
 ): Promise<string[]> {
   const bases = chapter ? [chapterRel(root, chapter) || "Shared"] : bookFolders(root);
+  for (const base of bases) resolvePageRel(root, base); // a `../` chapter must not be walked
   const pages: string[] = [];
   for (const base of bases) pages.push(...(await findPages(root, base, pendingDownload)));
   pages.sort();

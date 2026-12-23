@@ -589,10 +589,12 @@ async function readBodyCapped(res: Response): Promise<Buffer> {
 
 const PRIVATE_NETS = new BlockList();
 for (const [net, bits] of [
-  ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
+  // Not 100.64/10: that is Tailscale, the user's own network, where an image host may live.
+  ["0.0.0.0", 8], ["10.0.0.0", 8], ["127.0.0.0", 8],
   ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.168.0.0", 16],
 ] as const) PRIVATE_NETS.addSubnet(net, bits, "ipv4");
-for (const [net, bits] of [["::", 127], ["fc00::", 7], ["fe80::", 10]] as const) {
+// The last two embed an IPv4 address, which could be a private one.
+for (const [net, bits] of [["::", 127], ["fc00::", 7], ["fe80::", 10], ["64:ff9b::", 96], ["2002::", 16]] as const) {
   PRIVATE_NETS.addSubnet(net, bits, "ipv6");
 }
 
@@ -611,7 +613,14 @@ async function assertPublicHttps(url: URL, resolve: boolean): Promise<void> {
 async function fetchPublic(url: string, signal: AbortSignal, impl?: typeof fetch): Promise<Response> {
   let next = new URL(url);
   for (let hop = 0; hop <= 5; hop++) {
-    await assertPublicHttps(next, !impl);
+    // A resolver that never answers must not outlast the timeout.
+    await Promise.race([
+      assertPublicHttps(next, !impl),
+      new Promise<never>((_, reject) => {
+        if (signal.aborted) reject(signal.reason);
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      }),
+    ]);
     const res = await (impl ?? fetch)(next.href, { signal, redirect: "manual" });
     const location = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
     if (!location) return res;
@@ -1037,6 +1046,21 @@ function flattenOntoColor(
   return { width: img.width, height: img.height, pixels: out };
 }
 
+/**
+ * Why the app's XML parser would reject `svg`, or null. `XMLValidator` alone lets through the
+ * commonest mistakes (a bare `&` in an attribute, an HTML entity like `&nbsp;`).
+ */
+function xmlProblem(svg: string): string | null {
+  const valid = XMLValidator.validate(svg);
+  if (valid !== true) return `${valid.err.msg}, line ${valid.err.line}`;
+  const markup = svg.replace(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>/g, "");
+  if (/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)/.test(markup)) {
+    return "a bare `&` or an HTML entity; write `&amp;`";
+  }
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(svg)) return "a control character";
+  return null;
+}
+
 /** The `media/ai/` file names an svg's `href` / `xlink:href` attributes point at. */
 function mediaRefs(svg: string): Set<string> {
   const refs = svg.matchAll(/href\s*=\s*(?:"media\/ai\/([^"]+)"|'media\/ai\/([^']+)')/g);
@@ -1343,7 +1367,9 @@ export async function readPage(
   const templateSvg = await readIfExists(path.join(abs, "template.svg"));
   const stickersSvg = await readIfExists(path.join(abs, "stickers.svg"));
   // Unreadable must not read as "no underlay": the caller would then replace one it never saw.
-  const aiSvg = await readOrAbsent(path.join(abs, "ai.svg"));
+  const aiSvg = await readLayerForMerge(path.join(abs, "ai.svg")).catch(() => {
+    throw new Error(`"${rel}": ai.svg is unreadable or still in iCloud. Try again once it syncs.`);
+  });
   const regions = templateSvg ? parseRegions(templateSvg, manifest.template) : [];
   const size = pageSize(manifest, templateSvg);
   const theme = await readChapterTheme(abs);
@@ -1420,12 +1446,14 @@ export async function assertInkReadable(
  * could borrow an open chapter's permission to show a closed one's handwriting.
  */
 async function refuseSymlinks(root: string, abs: string, tool: string): Promise<void> {
-  const expected = path.join(await fs.realpath(root), path.relative(root, abs));
-  const layers = ["template.svg", "ai.svg", "stickers.svg", "ink.svg"];
+  const segments = path.relative(root, abs).split(path.sep);
+  const steps = segments.map((_, i) => path.join(root, ...segments.slice(0, i + 1)));
+  const files = ["template.svg", "ai.svg", "stickers.svg", "ink.svg"].map((f) => path.join(abs, f));
+  files.push(path.join(path.dirname(abs), ".folder.json"));
   const linked = await Promise.all(
-    layers.map((f) => fs.lstat(path.join(abs, f)).then((s) => s.isSymbolicLink(), () => false)),
+    [...steps, ...files].map((p) => fs.lstat(p).then((s) => s.isSymbolicLink(), () => false)),
   );
-  if ((await fs.realpath(abs)) !== expected || linked.includes(true)) {
+  if (linked.includes(true)) {
     throw new Error(`${tool} refused: this page is reached through a symlink.`);
   }
 }
@@ -1731,10 +1759,10 @@ export async function writeUnderlay(
     warningDetails.push(...hrefDetails);
 
     // The app drops the whole AI layer when it can't parse the file.
-    const valid = XMLValidator.validate(svg);
-    if (valid !== true) {
+    const problem = xmlProblem(svg);
+    if (problem) {
       throw new Error(
-        `the resulting ai.svg is not well-formed (${valid.err.msg}, line ${valid.err.line}) — ` +
+        `the resulting ai.svg is not well-formed (${problem}) — ` +
           "nothing was written. Fix the raw `svg` (escape & and <, close every tag).",
       );
     }
@@ -2227,14 +2255,19 @@ const ADOPT_QUIET_MS = 5 * 60_000;
 async function isQuiet(dir: string, quietMs: number, depth = 1): Promise<boolean> {
   if (quietMs <= 0) return true;
   const cutoff = Date.now() - quietMs;
-  if ((await fs.stat(dir)).ctimeMs > cutoff) return false;
-  for (const e of await fs.readdir(dir, { withFileTypes: true })) {
-    if (e.name.startsWith(".") && e.name.endsWith(".icloud")) return false;
-    const p = path.join(dir, e.name);
-    if ((await fs.lstat(p)).ctimeMs > cutoff) return false;
-    if (e.isDirectory() && depth > 0 && !(await isQuiet(p, quietMs, depth - 1))) return false;
+  try {
+    if ((await fs.stat(dir)).ctimeMs > cutoff) return false;
+    for (const e of await fs.readdir(dir, { withFileTypes: true })) {
+      if (e.name.startsWith(".") && e.name.endsWith(".icloud")) return false;
+      const p = path.join(dir, e.name);
+      if ((await fs.lstat(p)).ctimeMs > cutoff) return false;
+      if (e.isDirectory() && depth > 0 && !(await isQuiet(p, quietMs, depth - 1))) return false;
+    }
+    return true;
+  } catch (e: any) {
+    if (e?.code === "ENOENT") return false; // something moved while we looked: not quiet
+    throw e;
   }
-  return true;
 }
 
 /**

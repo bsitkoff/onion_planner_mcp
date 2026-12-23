@@ -88,3 +88,22 @@ test('fetch_image refuses private hosts, including by redirect', async () => {
     /not a public host/,
   );
 });
+
+test('mistakes the app parser would reject are refused', async () => {
+  const root = await library();
+  for (const body of ['<image href="a?b=1&c=2"/>', '<text>a&nbsp;b</text>', '<text>\u0001</text>']) {
+    await assert.rejects(
+      writeUnderlay(root, 'Shared/Open/p', { svg: `<svg viewBox="0 0 1024 1366">${body}</svg>`, status: 'ready' }),
+      /well-formed/,
+      body,
+    );
+  }
+});
+
+test('a symlinked folder config cannot lend its permission', async () => {
+  const root = await library();
+  const config = path.join(root, 'Shared/Closed/.folder.json');
+  await fs.rm(config);
+  await fs.symlink(path.join(root, 'Shared/Open/.folder.json'), config);
+  await assert.rejects(readInk(root, 'Shared/Closed/p'), /symlink/);
+});

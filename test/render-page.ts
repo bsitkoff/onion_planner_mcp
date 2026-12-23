@@ -48,10 +48,10 @@ async function fakeRenderer(png: Uint8Array = PNG) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'onion-render-bin-'));
   await fs.writeFile(path.join(dir, 'out.png'), png);
   await fs.writeFile(path.join(dir, 'rmexport'),
-    `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args"\n(cd "$3/$5" && find . -type f | sort) > "${dir}/files"\ncp "$3/$5/manifest.json" "${dir}/manifest"\ncp "${dir}/out.png" "$7"\n`);
+    `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args"\n(cd "$3/$5" && find . -type f | sort) > "${dir}/files"\ncp "$3/$5/manifest.json" "${dir}/manifest"\ncat "$3/$5"/ai.svg > "${dir}/ai" 2>/dev/null\ncp "${dir}/out.png" "$7"\n`);
   await fs.chmod(path.join(dir, 'rmexport'), 0o755);
   const read = (f: string) => fs.readFile(path.join(dir, f), 'utf8');
-  return { dir, args: async () => (await read('args')).trim().split('\n'), files: async () => (await read('files')).trim().split('\n'), manifest: async () => JSON.parse(await read('manifest')) };
+  return { dir, args: async () => (await read('args')).trim().split('\n'), files: async () => (await read('files')).trim().split('\n'), manifest: async () => JSON.parse(await read('manifest')), ai: () => read('ai') };
 }
 
 async function snapshot(dir: string) {
@@ -136,7 +136,8 @@ test('copies referenced art and reports art that is missing or outside the page'
   });
   const r = await fakeRenderer();
   const res = await renderPage(root, 'Shared/Ch/p1', { layers: ['ai'] }, { rendererDir: r.dir });
-  assert.deepEqual(await r.files(), ['./ai.svg', './manifest.json', './media/ai/art.png']);
+  assert.deepEqual(await r.files(), ['./ai.svg', './image-1', './manifest.json']);
+  assert.deepEqual([...(await r.ai()).matchAll(/href="([^"]*)"/g)].map((m) => m[1]), ['image-1', '', '']);
   assert.deepEqual(res.warnings, [
     'ai.svg: image not drawn: media/ai/gone.png',
     'ai.svg: image not drawn: ../../../.ink-permissions-v1.json',
@@ -149,6 +150,41 @@ test('a symlink out of the page is not followed', async () => {
   const r = await fakeRenderer();
   const res = await renderPage(root, 'Shared/Ch/p1', { layers: ['ai'] }, { rendererDir: r.dir });
   assert.deepEqual(res.warnings, ['ai.svg: image not drawn: media/ai/link.png']);
+});
+
+// The renderer opens whatever a layer links to, so a layer must never reach it with a link to
+// anything but our own copies: one planted in an open chapter would show a closed one's photos.
+const climb = '../'.repeat(20);
+const ESCAPES: Record<string, (target: string) => string> = {
+  'plain ..': (t) => svg(`<image href="${climb}${t}" width="100" height="100"/>`),
+  'xlink:href': (t) => svg(`<image xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="${climb}${t}" width="100" height="100"/>`),
+  'character references': (t) => svg(`<image href="${climb.replaceAll('.', '&#46;')}${t}" width="100" height="100"/>`),
+  'single quotes and a > in another attribute': (t) => svg(`<image id="a>b" href='${climb}${t}' width="100" height="100"/>`),
+  'a decoy href inside another attribute': (t) => svg(`<image id='href="' href='${climb}${t}' width="100" height="100"/>`),
+  'after a comment holding a quote': (t) => svg(`<!-- <image href=" --><image href="${climb}${t}" width="100" height="100"/>`),
+  'an entity from a DOCTYPE': (t) => `<!DOCTYPE svg [<!ENTITY up "${climb}">]>` + svg(`<image href="&up;${t}" width="100" height="100"/>`),
+};
+for (const [name, layer] of Object.entries(ESCAPES)) {
+  test(`a link out of the page never reaches the renderer: ${name}`, async () => {
+    const { root } = await library();
+    const secret = path.join(root, 'Private/Closed/p/photo.png');
+    await fs.mkdir(path.dirname(secret), { recursive: true });
+    await fs.writeFile(secret, PNG);
+    await fs.writeFile(path.join(root, 'Shared/Ch/p1/ai.svg'), layer(secret.slice(1)));
+    const r = await fakeRenderer();
+    const res = await renderPage(root, 'Shared/Ch/p1', { layers: ['ai'] }, { rendererDir: r.dir });
+    assert.ok(!(await r.ai()).includes('photo.png'), 'the link is gone');
+    assert.ok(!(await r.files()).some((f) => f.includes('image-')), 'nothing was copied');
+    assert.equal(res.warnings.length, 1);
+  });
+}
+
+test('the copy is deleted when the renderer fails', async () => {
+  const { root } = await library();
+  const r = await fakeRenderer();
+  await fs.writeFile(path.join(r.dir, 'rmexport'), `#!/bin/sh\necho "$3" > "${r.dir}/args"\necho boom >&2\nexit 2\n`);
+  await assert.rejects(renderPage(root, 'Shared/Ch/p1', {}, { rendererDir: r.dir }), /rmexport failed: boom/);
+  assert.equal(existsSync((await r.args())[0]), false);
 });
 
 test('says so when a layer is broken instead of returning a silently blank one', async () => {
@@ -217,4 +253,20 @@ test('real renderer: layers land where they should, and only the ones asked for'
   const ink = await renderPage(root, 'Shared/Ch/p1', { layers: ['ink'] });
   const paper = at(ink, 800, 800);
   assert.deepEqual([at(ink, 50, 50), at(ink, 250, 50), at(ink, 450, 50)], [paper, paper, '#0000ff']);
+});
+
+test('real renderer: art in the page is drawn, art outside it is not', { skip }, async () => {
+  const { root } = await library({ ai: svg('<image href="media/ai/art.png" x="0" y="0" width="100" height="100"/>') });
+  const purple = encodePng({ width: 2, height: 2, pixels: Buffer.from([...Array(4)].flatMap(() => [128, 0, 128, 255])) });
+  await fs.writeFile(path.join(root, 'Shared/Ch/p1/media/ai/art.png'), purple);
+  const shown = await renderPage(root, 'Shared/Ch/p1', { layers: ['ai'] });
+  assert.equal(at(shown, 50, 50), '#800080');
+  const secret = path.join(root, 'Private/Closed/p/photo.png');
+  await fs.mkdir(path.dirname(secret), { recursive: true });
+  await fs.writeFile(secret, purple);
+  for (const [name, layer] of Object.entries(ESCAPES)) {
+    await fs.writeFile(path.join(root, 'Shared/Ch/p1/ai.svg'), layer((await fs.realpath(secret)).slice(1)));
+    const res = await renderPage(root, 'Shared/Ch/p1', { layers: ['ai'] });
+    assert.equal(at(res, 50, 50), at(res, 800, 800), name);
+  }
 });

@@ -3,8 +3,9 @@
  * underlay it just wrote. The drawing is done by the app repo's own rasterizer (`rmexport`,
  * tools/Shared/CGCompositor.swift), compiled once by `npm run build:renderer` into `.renderer/`.
  *
- * The renderer never sees the library. Each call copies the page's requested layers and the
- * images they reference into a temp folder, renders that copy, and deletes it.
+ * The renderer is never pointed at the library. Each call copies the page's requested layers and
+ * the page's own images into a temp folder, with every link in them rewritten to name those
+ * copies (`relinkImages`), renders that, and deletes it.
  */
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
@@ -53,36 +54,63 @@ function run(file: string, args: string[], cwd: string): Promise<void> {
   return new Promise((resolve, reject) => {
     execFile(file, args, { cwd, timeout: RENDER_TIMEOUT_MS }, (err, _stdout, stderr) => {
       if (!err) return resolve();
-      const why = err.killed ? `timed out after ${RENDER_TIMEOUT_MS / 1000}s` : stderr.trim() || err.message;
+      const why = err.killed && !err.code ? `timed out after ${RENDER_TIMEOUT_MS / 1000}s` : stderr.trim() || err.message;
       reject(new Error(`render_page: ${path.basename(file)} failed: ${why}`));
     });
   });
 }
 
-/** Copy the images `svg` references from the page folder; returns the ones it couldn't. */
-async function copyImages(pageAbs: string, dest: string, svg: string): Promise<string[]> {
-  const missing: string[] = [];
-  const pageReal = await fs.realpath(pageAbs);
-  const hrefs = new Set(
-    [...svg.matchAll(/<image\b[^>]*?\s(?:xlink:)?href\s*=\s*["']([^"']+)["']/g)].map((m) => m[1]),
-  );
-  for (const href of hrefs) {
-    if (href.startsWith("data:")) {
-      missing.push("an inline data: image (the renderer skips these)");
+const ATTR = /(\s+)([^\s=<>"'/]+)(\s*=\s*)("[^"<]*"|'[^'<]*')/g;
+/** Every token a layer may be made of. Anything else (a DOCTYPE and its entities, CDATA) is refused. */
+const TOKEN = new RegExp(
+  [
+    "[^<]+",
+    "<!--[\\s\\S]*?-->",
+    "<\\?[\\s\\S]*?\\?>",
+    "</[^\\s<>\"'/]+\\s*>",
+    `(?<open><[^\\s<>"'/!?]+)(?<attrs>(?:${ATTR.source.replace(/\((?!\?)/g, "(?:")})*)(?<close>\\s*/?>)`,
+  ].join("|"),
+  "y",
+);
+
+/** The text an XML parser would see for an attribute value (no DOCTYPE, so no custom entities). */
+function decodeXml(value: string): string {
+  const named: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+  return value.replace(/&(?:#x([0-9a-f]+)|#(\d+)|(\w+));/gi, (all, hex, dec, name) => {
+    if (name) return named[name] ?? all;
+    const code = parseInt(hex ?? dec, hex ? 16 : 10);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : all;
+  });
+}
+
+/**
+ * Rewrite a layer so every link in it names one of our own copies or nothing. The renderer opens
+ * whatever a link names, `..` included, so an unchecked one could draw a photo from a chapter
+ * that is closed to AI. `place` returns the copy's name, or "" to drop the link.
+ *
+ * Reads the whole layer token by token instead of searching for `href=`, which a quote or `>` in
+ * another attribute could hide. Returns null for a layer it can't account for completely.
+ */
+async function relinkImages(svg: string, place: (href: string) => Promise<string>): Promise<string | null> {
+  let out = "";
+  TOKEN.lastIndex = 0;
+  for (let at = 0; at < svg.length; at = TOKEN.lastIndex) {
+    const m = TOKEN.exec(svg);
+    if (!m) return null;
+    // Comments and the XML declaration (which could name another encoding) aren't passed on.
+    if (m[0].startsWith("<!--") || m[0].startsWith("<?")) continue;
+    if (!m.groups?.open) {
+      out += m[0];
       continue;
     }
-    try {
-      // Only files inside this page: a reference that climbs out is never followed.
-      const real = await fs.realpath(path.join(pageAbs, href));
-      const to = path.join(dest, href);
-      if (!real.startsWith(pageReal + path.sep) || !to.startsWith(dest + path.sep)) throw new Error();
-      await fs.mkdir(path.dirname(to), { recursive: true });
-      await fs.copyFile(real, to);
-    } catch {
-      missing.push(href);
+    out += m.groups.open;
+    for (const [, space, name, eq, quoted] of m.groups.attrs.matchAll(ATTR)) {
+      const isLink = /(^|:)href$/i.test(name);
+      out += space + name + eq + (isLink ? `"${await place(decodeXml(quoted.slice(1, -1)))}"` : quoted);
     }
+    out += m.groups.close;
   }
-  return missing;
+  return out;
 }
 
 async function readImage(file: string): Promise<Buffer> {
@@ -120,21 +148,39 @@ export async function renderPage(
     await fs.mkdir(copy);
     const warnings: string[] = [];
     const drawn: PageLayer[] = [];
+    const pageReal = await fs.realpath(abs);
+    let images = 0;
     for (const layer of wanted) {
       const name = `${layer}.svg`;
       const svg = await readLayerForMerge(path.join(abs, name), { waitMs: 10_000, ...deps.icloud }).catch(() => {
         throw new Error(`render_page: ${name} can't be read right now; iCloud may still be downloading it. Try again shortly.`);
       });
       if (svg === null) continue;
+      const placed = new Map<string, string>();
+      const place = async (href: string): Promise<string> => {
+        const known = placed.get(href);
+        if (known !== undefined) return known;
+        const copied = `image-${++images}`;
+        let as = "";
+        try {
+          if (href.startsWith("data:")) throw new Error("the renderer skips inline images");
+          const real = await fs.realpath(path.join(abs, href));
+          if (!real.startsWith(pageReal + path.sep)) throw new Error("outside this page");
+          await fs.copyFile(real, path.join(copy, copied));
+          as = copied;
+        } catch {
+          warnings.push(`${name}: image not drawn: ${href.slice(0, 120)}`);
+        }
+        placed.set(href, as);
+        return as;
+      };
       // The renderer skips a layer it can't parse without saying so.
-      if (XMLValidator.validate(svg) !== true) {
+      const safe = XMLValidator.validate(svg) === true ? await relinkImages(svg, place) : null;
+      if (safe === null) {
         warnings.push(`${name} is not valid SVG, so it is not in the picture.`);
         continue;
       }
-      for (const href of await copyImages(abs, copy, svg)) {
-        warnings.push(`${name}: image not drawn: ${href}`);
-      }
-      await fs.writeFile(path.join(copy, name), svg);
+      await fs.writeFile(path.join(copy, name), safe);
       drawn.push(layer);
     }
     await fs.writeFile(

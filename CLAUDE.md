@@ -87,7 +87,7 @@ The 12 tools (all in `src/index.ts`): `get_library`, `list_pages`, `read_page`, 
 underlayHabits` key, read-modify-write, every other key preserved, refusing a garbled file); `read_ink` is read-only (the user's handwriting layer — read it before composing
 so you place AI content *around* a `shared` region's handwriting; bulky per-stroke `data-stroke`
 streams are stripped unless `includeStrokeData` is set; refuses when the chapter marks its ink
-private — fail-closed on `permissions.inkReadable` in a migrated library, the type-default bridge before) and `fetch_image` only writes a
+private — fail-closed on `permissions.inkReadable` in a migrated library, the type-default bridge before); `render_page` sits behind the same gate for every layer, and rewrites every link in the layers it copies so a planted `../` can't draw another chapter's art; and `fetch_image` only writes a
 validated download to the OS temp dir (HTTPS image → temp file, PNG/JPEG + 2MB check, optional `rembg`
 background removal), never the library. `write_underlay` is the workhorse (structured `regions` →
 composed `ai.svg`).

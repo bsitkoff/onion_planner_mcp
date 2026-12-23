@@ -42,7 +42,7 @@ const server = new McpServer(
       "to learn a page's regions before write_underlay (region names vary by template). " +
       "get_library lists exactly the chapters you can reach (Shared/, plus Private/ once the " +
       "app has moved the library to per-chapter permissions). Reading the user's handwriting " +
-      "(read_ink) is a per-chapter permission; writing the underlay is not gated. You never " +
+      "(read_ink, render_page) is a per-chapter permission; writing the underlay is not gated. You never " +
       "write the user's ink or sticker layers. Prefer write_underlay's structured `regions` input " +
       "(the server positions text from template geometry); use `merge` to update only " +
       "some regions, `dryRun` to preview. Use raw `svg` only when you need full control.",

@@ -15,6 +15,8 @@
  * A Bash-spawned process inherits the host's Full Disk Access, so live reads/writes
  * work here without reconnecting the registered server.
  */
+import fs from "node:fs/promises";
+import { renderPage, type PageLayer } from "../src/render.js";
 import { requireLibrary, listChapters, listPageRows, writeUnderlayHabits, type PageFilter } from "../src/library.js";
 import {
   readPage,
@@ -45,7 +47,7 @@ async function main() {
     throw new Error(
       "Usage: npm run call -- <tool> [args]\n" +
         "Tools: get_library | list_pages [chapter] [key=value filters] | read_page <page> [--template] |\n" +
-        "  read_ink <page> | write_underlay <page> <json> | set_underlay_status <page> <status> |\n" +
+        "  read_ink <page> | render_page <page> <out-file> [layer,layer] | write_underlay <page> <json> | set_underlay_status <page> <status> |\n" +
         "  clear_underlay <page> | create_page <json> | set_chapter_theme <chapter> <json> |\n" +
         "  set_habits <json:[names]> | fetch_image <json:{url,name?}>",
     );
@@ -82,6 +84,14 @@ async function main() {
     case "read_ink": {
       if (!args[0]) throw new Error("read_ink needs a page path.");
       return out(await readInk(root, args[0], args.includes("--strokes")));
+    }
+
+    case "render_page": {
+      if (!args[0] || !args[1]) throw new Error("render_page needs a page path and an output file.");
+      const layers = args[2]?.split(",") as PageLayer[] | undefined;
+      const { image, ...info } = await renderPage(root, args[0], { layers });
+      await fs.writeFile(args[1], image);
+      return out({ ...info, bytes: image.length, file: args[1] });
     }
 
     case "write_underlay": {

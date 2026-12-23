@@ -35,6 +35,7 @@ lighter than the user's ink and contrast-floored) — gold is retired.
 | `list_pages` | read | List shared pages with title, template, size, modified, ai status. Optional filters (AND): `chapter`, `template`, `aiStatus`, `titleContains`, `modifiedAfter`/`modifiedBefore`. |
 | `read_page` | read | One page's manifest + parsed **regions** (geometry) + current ai.svg + `templateMeta` (id, name, category, `purpose`; omitted if the template declares none). |
 | `read_ink` | read | Read the user's `ink.svg` layer for context without modifying it. |
+| `render_page` | read | A page as an image: read the user's handwriting, or check an underlay after writing it. `layers` picks what is drawn (e.g. ink only). Same permission as `read_ink`. Needs `npm run build:renderer` once per machine (Xcode, plus the `onionskin` repo beside this one). |
 | `write_underlay` | write | Write ai.svg (structured `regions` *or* raw `svg`) + set status. `merge` patches named regions; `dryRun` previews without writing; returns fit `warnings` plus structured `warningDetails`. |
 | `set_underlay_status` | write | Flip ai status (`empty`/`refreshing`/`ready`) without rewriting. |
 | `clear_underlay` | write | Reset ai.svg to empty + status `empty`. |

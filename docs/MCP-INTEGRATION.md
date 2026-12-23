@@ -21,7 +21,8 @@ That's the whole "connection."
 
 **Permission model (2026-07-09 decisions; ink-read toggle confirmed 2026-07-10):** the AI
 underlay is **not a privacy surface** — *writing* `ai.svg` needs no permission gating. The only
-gated operation is *reading the user's ink layer* (`read_ink`), governed by the chapter's
+gated operation is *reading the user's ink layer* (`read_ink`, and `render_page`, which refuses
+the whole page), governed by the chapter's
 **`permissions.inkReadable`** boolean (a `permissions` block sibling to `theme` in the chapter
 `.folder.json`). The rules — fail-closed (only an explicit `true` is readable), and the
 retirement of the old "`Shared/` is visible, `Private/` is hidden" location gate — are owned by

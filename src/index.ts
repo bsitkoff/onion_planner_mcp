@@ -22,6 +22,7 @@ import {
   writeChapterTheme,
   fetchImageToTemp,
 } from "./page.js";
+import { renderPage, PAGE_LAYERS, DEFAULT_MAX_EDGE, MAX_EDGE_LIMIT } from "./render.js";
 import { PHOSPHOR_CODEPOINTS, FONT_FAMILIES } from "./svg.js";
 import { PALETTE_CHARACTERS } from "./color.js";
 
@@ -41,7 +42,7 @@ const server = new McpServer(
       "to learn a page's regions before write_underlay (region names vary by template). " +
       "get_library lists exactly the chapters you can reach (Shared/, plus Private/ once the " +
       "app has moved the library to per-chapter permissions). Reading the user's handwriting " +
-      "(read_ink) is a per-chapter permission; writing the underlay is not gated. You never " +
+      "(read_ink, render_page) is a per-chapter permission; writing the underlay is not gated. You never " +
       "write the user's ink or sticker layers. Prefer write_underlay's structured `regions` input " +
       "(the server positions text from template geometry); use `merge` to update only " +
       "some regions, `dryRun` to preview. Use raw `svg` only when you need full control.",
@@ -274,6 +275,54 @@ server.tool(
     try {
       const root = await requireLibrary();
       return json(await readInk(root, page, includeStrokeData));
+    } catch (e: any) {
+      if (e instanceof LibraryMissingError) {
+        return { ...text(e.message), isError: true as const };
+      }
+      return { ...text(`Error: ${e.message}`), isError: true as const };
+    }
+  },
+);
+
+// --- render_page ---
+server.tool(
+  "render_page",
+  "Return a page as an image, so you can read the user's handwriting or check an underlay you " +
+    "just wrote (text that overflows, art that is missing). `read_ink` gives stroke geometry, " +
+    "not something you can read. For transcribing, pass `layers: [\"ink\"]` or " +
+    "`[\"template\", \"ink\"]` so the AI's printed text isn't mistaken for the user's writing. " +
+    "A text block after the image lists the layers drawn and any `warnings`. A close rendering, " +
+    "not pixel-identical to the app. Read-only. Refuses the same chapters as read_ink, whichever " +
+    "layers you ask for.",
+  {
+    page: z.string().describe('Relative page path, e.g. "Shared/2026-06/2026-06-26".'),
+    layers: z
+      .array(z.enum(PAGE_LAYERS))
+      .min(1)
+      .optional()
+      .describe(
+        "Which layers to draw. Default: all of them, as the app shows the page (the underlay " +
+          "only when its status is ready). Naming \"ai\" draws the underlay at any status.",
+      ),
+    maxEdge: z
+      .number()
+      .int()
+      .min(256)
+      .max(MAX_EDGE_LIMIT)
+      .optional()
+      .describe(`Longest side of the image in pixels (default ${DEFAULT_MAX_EDGE}). Raise it for small handwriting.`),
+  },
+  { readOnlyHint: true },
+  async ({ page, layers, maxEdge }) => {
+    try {
+      const root = await requireLibrary();
+      const { image, mimeType, ...info } = await renderPage(root, page, { layers, maxEdge });
+      return {
+        content: [
+          { type: "image" as const, data: image.toString("base64"), mimeType },
+          { type: "text" as const, text: JSON.stringify(info, null, 2) },
+        ],
+      };
     } catch (e: any) {
       if (e instanceof LibraryMissingError) {
         return { ...text(e.message), isError: true as const };

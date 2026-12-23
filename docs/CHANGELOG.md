@@ -7,6 +7,16 @@ roadmap holds only planned feature development (bugs/polish live on the
 
 ---
 
+## Safer writes — 2026-12-23
+
+A config file that can't be read is no longer treated as missing, and `.folder.json` /
+`settings.json` are rewritten only when something changed
+([#79](https://github.com/bsitkoff/onion_planner_mcp/issues/79),
+[#82](https://github.com/bsitkoff/onion_planner_mcp/issues/82)). A `merge` write keeps what the
+app's on-device composer put in the other regions
+([#80](https://github.com/bsitkoff/onion_planner_mcp/issues/80)). `create_page` leaves a folder
+that is still syncing alone ([#81](https://github.com/bsitkoff/onion_planner_mcp/issues/81)).
+
 ## `render_page`: a page as a picture — 2026-12-22
 
 `read_ink` returns stroke geometry, which a model can't read. `render_page` returns the page as an

@@ -12,7 +12,7 @@
     "call": "tsx test/cli.ts",
     "build": "tsc",
     "build:renderer": "sh tools/build-renderer.sh",
-    "smoke": "node --import tsx --test test/nested-svg.ts test/schedule-blocks.ts test/schedule-parity.ts test/merge-dataless.ts test/underlay-commit.ts test/page-lock.ts test/create-page-parity.ts test/theme-parity.ts test/ink-permissions.ts test/render-page.ts && rm -rf /tmp/onionskin-test && cp -R ../onionskin/Onionskin/Fixtures/Library /tmp/onionskin-test && ONIONSKIN_CONTAINER=/tmp/onionskin-test tsx test/smoke.ts && tsx test/parity.ts",
+    "smoke": "node --import tsx --test test/nested-svg.ts test/schedule-blocks.ts test/schedule-parity.ts test/merge-dataless.ts test/underlay-commit.ts test/page-lock.ts test/create-page-parity.ts test/theme-parity.ts test/ink-permissions.ts test/render-page.ts test/write-safety.ts && rm -rf /tmp/onionskin-test && cp -R ../onionskin/Onionskin/Fixtures/Library /tmp/onionskin-test && ONIONSKIN_CONTAINER=/tmp/onionskin-test tsx test/smoke.ts && tsx test/parity.ts",
     "parity": "tsx test/parity.ts"
   },
   "author": "Bridget Sitkoff",

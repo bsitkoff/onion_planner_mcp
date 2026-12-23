@@ -2623,57 +2623,185 @@ function truncate(s: string, max = 32): string {
   return s.length > max ? s.slice(0, max - 1) + "…" : s;
 }
 
-/** mergeRegions output: the merged document + whether unmergeable content was lost. */
+/** mergeRegions output: the merged document + what was lost in making it. */
 export interface MergeResult {
   svg: string;
-  /**
-   * True when the existing ai.svg had content but no `data-region` groups to carry
-   * over (e.g. a prior raw-`svg` write) — the merge silently starts from just the
-   * fresh regions, so the caller should surface a warning.
-   */
+  /** Existing content had no region nodes (a prior raw write), so it was replaced. */
   discardedExisting: boolean;
+  /** One message per replaced region that lost a picture. */
+  replaced: string[];
 }
 
+export interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** The marker the app's on-device composer stamps on a file it wrote. */
+const DEVICE_MARKER_RE = /\sdata-author\s*=\s*["']onionskin-device["']/;
+/** What a merge leaves instead: the app ignores it, a later merge still knows the origin. */
+const MERGED_MARKER = '<g data-author="onionskin-device-merged"/>';
+const MERGED_MARKER_RE = /\sdata-author\s*=\s*["']onionskin-device-merged["']/;
+
 /**
- * Merge freshly composed region groups into an existing ai.svg: groups whose
- * `data-region` matches are replaced, every other group is preserved **verbatim**,
- * and genuinely new regions are appended. This is write_underlay's `merge` mode —
- * an update to one region (e.g. the schedule) leaves the rest of the page intact.
+ * Patch the regions in `composed` into `existingSvg`, keeping every other top-level node as
+ * it was, in place. A region is every node carrying its `data-region`: the app's composer
+ * writes bare `<image data-region>` nodes and more than one group per region.
  *
- * Only top-level `<g data-region="…">` groups are merge units; content outside them
- * (a raw hand-authored document with no region groups) can't be carried over —
- * that case is reported via `discardedExisting`.
+ * The app's device-author marker is swapped for one it doesn't match: that is what tells the
+ * app an external author wrote here, so it doesn't overwrite this merge. The composer tags
+ * nodes by role, not always by template region (`affirmation` inside `ainotes`), and leaves
+ * some unnamed (the date heading, a month's cells). On such a file, a node anchored inside a
+ * replaced region's box (`boxes`), and not inside a box of its own, is being replaced too.
  */
 export function mergeRegions(
   existingSvg: string | null,
   composed: string,
   size: [number, number],
+  boxes: Map<string, Box> = new Map(),
 ): MergeResult {
   const [w, h] = size;
-  const existing = extractRegionGroups(existingSvg ?? "");
-  const fresh = extractRegionGroups(composed);
+  const existing = topLevelNodes(existingSvg ?? "");
+  const fresh = topLevelNodes(composed);
+  const deviceAuthored = existing.some(
+    (n) => DEVICE_MARKER_RE.test(n.open) || MERGED_MARKER_RE.test(n.open),
+  );
 
-  const order = [...existing.order];
-  for (const name of fresh.order) {
-    if (!order.includes(name)) order.push(name);
+  const byName = new Map<string, string[]>();
+  for (const n of fresh) {
+    if (n.region === null) continue;
+    byName.set(n.region, [...(byName.get(n.region) ?? []), n.text]);
   }
+
+  const discardedExisting =
+    !deviceAuthored && existing.length > 0 && existing.every((n) => n.region === null);
+  const kept = discardedExisting ? [] : existing;
 
   const parts = [`<svg viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg">`];
-  for (const name of order) {
-    const group = fresh.byName.get(name) ?? existing.byName.get(name);
-    if (group) parts.push("  " + group.trim());
+  if (deviceAuthored) parts.push("  " + MERGED_MARKER);
+  const placed = new Set<string>();
+  const lostPicture = new Set<string>();
+  const place = (name: string) => {
+    if (placed.has(name)) return;
+    placed.add(name);
+    for (const text of byName.get(name)!) parts.push("  " + text);
+  };
+  for (const n of kept) {
+    if (DEVICE_MARKER_RE.test(n.open) || MERGED_MARKER_RE.test(n.open)) continue;
+    if (n.region !== null && byName.has(n.region)) {
+      if (/<image\b/.test(n.text) && !byName.get(n.region)!.some((t) => /<image\b/.test(t))) {
+        lostPicture.add(n.region);
+      }
+      place(n.region);
+      continue;
+    }
+    if (deviceAuthored && replacedByBox(n, byName.keys(), boxes)) {
+      if (/<image\b/.test(n.text)) lostPicture.add(n.region ?? "unnamed");
+      continue;
+    }
+    parts.push("  " + n.text);
   }
+  for (const name of byName.keys()) place(name);
+  for (const n of fresh) if (n.region === null) parts.push("  " + n.text);
   parts.push(`</svg>`);
 
-  // Existing content with no region groups (a prior raw write) can't be merged —
-  // detect it so the caller can warn instead of dropping it silently.
-  const inner = (existingSvg ?? "")
-    .replace(/<svg\b[^>]*>/, "")
-    .replace(/<\/svg>\s*$/, "")
-    .trim();
-  const discardedExisting = inner.length > 0 && existing.byName.size === 0;
+  return {
+    svg: parts.join("\n") + "\n",
+    discardedExisting,
+    replaced: [...lostPicture].map(
+      (name) => `merge: replacing region "${name}" removed the picture that was in it.`,
+    ),
+  };
+}
 
-  return { svg: parts.join("\n") + "\n", discardedExisting };
+/** Where a node starts: the first element in it that states a position. */
+function anchorOf(text: string): [number, number] | null {
+  for (const [tag] of text.matchAll(/<(?:[^<>"']|"[^"]*"|'[^']*')*>/g)) {
+    const at = (names: string) => new RegExp(`\\s(?:${names})="([^"]*)"`).exec(tag)?.[1];
+    const x = at("x|cx|x1");
+    const y = at("y|cy|y1");
+    if (x !== undefined && y !== undefined) return [Number(x), Number(y)];
+  }
+  return null;
+}
+
+/** Whether a device node sits in a region being replaced rather than in one of its own. */
+function replacedByBox(n: SvgNode, names: Iterable<string>, boxes: Map<string, Box>): boolean {
+  const at = anchorOf(n.text);
+  if (!at) return false;
+  const holds = (b: Box | undefined) =>
+    !!b && at[0] >= b.x && at[0] <= b.x + b.width && at[1] >= b.y && at[1] <= b.y + b.height;
+  if (n.region !== null && holds(boxes.get(n.region))) return false;
+  for (const name of names) if (holds(boxes.get(name))) return true;
+  return false;
+}
+
+interface SvgNode {
+  /** The whole element, verbatim. */
+  text: string;
+  /** Its opening tag. */
+  open: string;
+  region: string | null;
+}
+
+// Comments and processing instructions, closing tags, opening tags (quoted `>` allowed), text.
+const TOKEN_RE = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<\/[^>]*>|<(?:[^<>"']|"[^"]*"|'[^']*')*>|[^<]+/g;
+
+/**
+ * The child elements of an SVG document's root. An unnamed `<g>` wrapping region nodes is
+ * opened up, so the regions inside stay addressable. Throws on unbalanced markup: merging
+ * a file that can't be split into nodes would silently lose some of it.
+ */
+function topLevelNodes(svg: string): SvgNode[] {
+  const inner = svg
+    .replace(/^[\s\S]*?<svg\b(?:[^>"']|"[^"]*"|'[^']*')*>/, "")
+    .replace(/<\/svg\s*>\s*$/, "");
+  return splitNodes(inner);
+}
+
+function splitNodes(inner: string): SvgNode[] {
+  const out: SvgNode[] = [];
+  let depth = 0;
+  let start = 0;
+  let open = "";
+  let consumed = 0;
+  const malformed = () =>
+    new Error(
+      "merge: the existing ai.svg is malformed, so it can't be merged without losing content. " +
+        "Write without `merge` to replace the whole page.",
+    );
+  const push = (end: number) => {
+    const text = inner.slice(start, end);
+    const region = /\sdata-region\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(open);
+    const name = region ? (region[1] ?? region[2]) : null;
+    if (name === null && /^<g\b/.test(open) && /\sdata-region\s*=/.test(text)) {
+      out.push(...splitNodes(text.slice(open.length, text.lastIndexOf("</"))));
+    } else {
+      out.push({ text, open, region: name });
+    }
+  };
+  for (const m of inner.matchAll(TOKEN_RE)) {
+    const t = m[0];
+    if (m.index !== consumed) throw malformed();
+    consumed += t.length;
+    if (t.startsWith("<!--") || t.startsWith("<?") || !t.startsWith("<")) continue;
+    if (t.startsWith("</")) {
+      if (--depth < 0) throw malformed();
+      if (depth === 0) push(consumed);
+      continue;
+    }
+    if (depth === 0) {
+      start = m.index;
+      open = t;
+    }
+    if (t.endsWith("/>")) {
+      if (depth === 0) push(consumed);
+    } else depth++;
+  }
+  if (depth !== 0 || consumed !== inner.length) throw malformed();
+  return out;
 }
 
 // Opening tag of a region group. The group's extent is found by walking <g> nesting

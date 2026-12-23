@@ -135,7 +135,7 @@ async function main() {
 
   console.log("\ncreate_page from the Templates/ catalogue (no sibling yet)");
   const daily = "Shared/Daily/2026-06-22";
-  const createdDaily = await createPage(root, { chapter: "Daily", name: "2026-06-22", title: "Monday", template: "daily-minimal" });
+  const createdDaily = await createPage(root, { chapter: "Daily", name: "2026-06-22", title: "Monday", template: "daily-minimal" }, { quietMs: 0 });
   check("daily clonedFrom is the catalogue", createdDaily.clonedFrom.startsWith("Templates/"), createdDaily.clonedFrom);
   check("daily manifest template = daily-minimal", createdDaily.template === "daily-minimal");
   const dailyManifest = JSON.parse(await fs.readFile(path.join(root, daily, "manifest.json"), "utf8"));
@@ -1371,7 +1371,7 @@ async function main() {
   await fs.writeFile(path.join(stub, "media", "keepsake.txt"), "mine");
   const there = (p: string) => fs.access(p).then(() => true).catch(() => false);
   const completed = await createPage(root, { chapter: "Stub", name: "2026-06-24", title: "Wednesday",
-                                          template: "daily-minimal" });
+                                          template: "daily-minimal" }, { quietMs: 0 });
   check("create_page completes a manifest-less stub folder", completed.completed === true);
   check("completed stub has a manifest", await there(path.join(stub, "manifest.json")));
   check("completing a stub keeps its media/", await there(path.join(stub, "media", "keepsake.txt")));

@@ -148,8 +148,8 @@ both plain lines and washi blocks; block duration and overlap rules live in
 `docs/SHARED-VISUAL-SPEC.md §7`.
 
 Two `write_underlay` modifiers: **`merge`** patches only the named regions into the
-existing `ai.svg` (parsing its `<g data-region>` blocks, replacing matches, keeping the rest
-**verbatim** — `svg.mergeRegions`) so an update to one region doesn't clobber the page;
+existing `ai.svg` (replacing every top-level node tagged with a named region and keeping every
+other node **verbatim**, except the app's device-author marker — `svg.mergeRegions`) so an update to one region doesn't clobber the page;
 **`dryRun`** composes and returns the result + warnings without writing or flipping status.
 A merge reads the existing `ai.svg` through `page.readLayerForMerge`, never `readIfExists`: only
 `ENOENT` means "no file"; an iCloud-dataless file or `.ai.svg.icloud` stub is `brctl download`ed
@@ -158,6 +158,10 @@ media is written, since merging over "empty" would silently drop every other reg
 Every real write goes through `page.commitAiLayer`: new art, `ai.svg`, then `manifest.json` last,
 all staged as temp files before the first rename, with orphaned art deleted only after the
 manifest lands. Don't write any of the three on its own; a refused write must change nothing.
+`.folder.json` and `settings.json` are read through `config.readOrAbsent` (only a truly missing
+file is absent; unreadable or still in iCloud refuses) and rewritten only when something changed,
+under a lock. `create_page` completes a manifest-less folder only after it has sat unchanged for
+five minutes.
 Page writes from every process on this Mac take turns through `lock.ts:withPageLock` (#70): an OS
 lock (an empty SQLite file under `~/.cache/onion-planner-mcp/locks`, one per page) that the system
 drops when a process dies. A merge re-reads `ai.svg` **under** the lock; anything that

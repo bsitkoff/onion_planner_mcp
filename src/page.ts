@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { spawn, execFile } from "node:child_process";
 import { withPageLock } from "./lock.js";
+import { parseConfig, readOrAbsent } from "./config.js";
 import { resolvePageRel, requireChapterRel, locationGateRetired } from "./paths.js";
 import {
   parseRegions,
@@ -22,6 +23,7 @@ import { readUnderlayVoice, readUnderlayHabits, listChapters, type UnderlayVoice
 import {
   composeAiSvg,
   mergeRegions,
+  type Box,
   resolveTheme,
   emptySvg,
   imageDims,
@@ -148,6 +150,28 @@ async function readChapterTheme(pageAbs: string): Promise<ChapterTheme | null> {
 }
 
 /**
+ * Read-modify-write a chapter's `.folder.json` under that chapter's lock. Refuses a file it
+ * can't read or parse, and writes only when `mutate` changed something: a rewrite from this
+ * Mac's copy can win an iCloud conflict and undo a change made on another device.
+ */
+async function updateFolderConfig<T>(
+  chapterAbs: string,
+  mutate: (folder: Record<string, any>) => T,
+): Promise<T> {
+  const folderFile = path.join(chapterAbs, ".folder.json");
+  return withPageLock(chapterAbs, async () => {
+    const raw = await readOrAbsent(folderFile);
+    const folder = parseConfig(folderFile, raw);
+    const before = JSON.stringify(folder);
+    const result = mutate(folder);
+    if (JSON.stringify(folder) !== before) {
+      await atomicWrite(folderFile, JSON.stringify(folder, null, 2) + "\n");
+    }
+    return result;
+  });
+}
+
+/**
  * Merge a theme block into a chapter's `.folder.json → theme` (the chapter's default
  * mood, applied by `write_underlay` and surfaced by `read_page`). Only the provided
  * keys are patched — an existing `order` and any other folder fields are preserved.
@@ -158,6 +182,7 @@ export async function writeChapterTheme(
   root: string,
   chapter: string,
   theme: ChapterTheme,
+  deps: { quietMs?: number } = {},
 ): Promise<{ chapter: string; theme: ChapterTheme }> {
   const chapterRel = requireChapterRel(root, chapter);
   const chapterAbs = resolvePageRel(root, chapterRel);
@@ -165,17 +190,23 @@ export async function writeChapterTheme(
   if (!stat || !stat.isDirectory()) {
     throw new Error(`Chapter "${chapterRel}" does not exist.`);
   }
-  const folderFile = path.join(chapterAbs, ".folder.json");
-  const existing = await readIfExists(folderFile);
-  const folder = existing ? (JSON.parse(existing) as Record<string, unknown>) : {};
-  const prev =
-    folder.theme && typeof folder.theme === "object" ? (folder.theme as ChapterTheme) : {};
-  const merged: ChapterTheme = { ...prev };
-  for (const [k, v] of Object.entries(theme)) {
-    if (v !== undefined) (merged as Record<string, unknown>)[k] = v;
+  const hasConfig = (await readOrAbsent(path.join(chapterAbs, ".folder.json"))) !== null;
+  if (!hasConfig && !(await isQuiet(chapterAbs, deps.quietMs ?? ADOPT_QUIET_MS))) {
+    throw new Error(
+      `Chapter "${chapterRel}" has no settings file and changed in the last few minutes, so it ` +
+        `may still be syncing. Nothing was written. Try again later.`,
+    );
   }
-  folder.theme = merged;
-  await atomicWrite(folderFile, JSON.stringify(folder, null, 2) + "\n");
+  const merged = await updateFolderConfig(chapterAbs, (folder) => {
+    const prev =
+      folder.theme && typeof folder.theme === "object" ? (folder.theme as ChapterTheme) : {};
+    const next: ChapterTheme = { ...prev };
+    for (const [k, v] of Object.entries(theme)) {
+      if (v !== undefined) (next as Record<string, unknown>)[k] = v;
+    }
+    folder.theme = next;
+    return next;
+  });
   return { chapter: chapterRel, theme: merged };
 }
 
@@ -1057,8 +1088,8 @@ async function readManifest(abs: string, rel: string): Promise<Manifest> {
     }
     throw new Error(
       `"${rel}" is an incomplete page folder: it exists but has no manifest.json, so there is ` +
-        `nothing to read. Something was interrupted before it finished writing the page. ` +
-        `\`create_page\` completes such a folder in place — run it with this chapter and name.`,
+        `nothing to read. It may still be syncing from another device; try again later. If it has ` +
+        `stayed like this, the write was interrupted and \`create_page\` completes it in place.`,
     );
   }
 }
@@ -1515,6 +1546,7 @@ export async function writeUnderlay(
   let warnings: string[] = [];
   let warningDetails: WarningDetail[] = [];
   let media: FileWrite[] = [];
+  const mergeBoxes = new Map<string, Box>();
   if (opts.svg !== undefined) {
     if (opts.merge) {
       throw new Error("`merge` is only supported with structured `regions`, not raw `svg`.");
@@ -1574,6 +1606,11 @@ export async function writeUnderlay(
       templateSvg ? paperColorOf(templateSvg) : PAPER_COLOR,
     );
     media = imageResult.media;
+    for (const r of regions) {
+      if (r.width !== null && r.height !== null) {
+        mergeBoxes.set(r.name, { x: r.x, y: r.y, width: r.width, height: r.height });
+      }
+    }
     const themeInput = await resolveThemeInput(abs, templateSvg, opts);
     const composed = composeAiSvg(size, opts.regions, regions, themeInput, manifest.template);
     warnings = [...composed.warnings, ...imageResult.warnings];
@@ -1595,8 +1632,12 @@ export async function writeUnderlay(
     let svg = fresh;
     if (opts.merge) {
       const existingAi = await readLayerForMerge(path.join(abs, "ai.svg"), deps.icloud);
-      const merged = mergeRegions(existingAi, fresh, size);
+      const merged = mergeRegions(existingAi, fresh, size, mergeBoxes);
       svg = merged.svg;
+      for (const message of merged.replaced) {
+        warnings.push(message);
+        warningDetails.push({ code: "merge_replaced_content", severity: "info", message });
+      }
       if (merged.discardedExisting) {
         const message =
           "merge: the existing ai.svg has no data-region groups to preserve (a prior " +
@@ -1694,7 +1735,7 @@ interface PageSource {
   clonedFrom: string;
 }
 
-/** A chapter's `.folder.json`, parsed leniently; null when absent/unreadable. */
+/** A chapter's `.folder.json`, parsed leniently; null when absent/garbled/unreadable. */
 async function readFolderConfig(chapterAbs: string): Promise<Record<string, any> | null> {
   const raw = await readIfExists(path.join(chapterAbs, ".folder.json"));
   if (!raw) return null;
@@ -1843,13 +1884,11 @@ async function checkNotDeleted(
         `pass \`clearDeleted: true\` to recreate it anyway.`,
     );
   }
-  const folderFile = path.join(chapterAbs, ".folder.json");
-  const existing = await readIfExists(folderFile);
-  const folder = existing ? (JSON.parse(existing) as any) : {};
-  folder.deletedDays = (Array.isArray(folder.deletedDays) ? folder.deletedDays : []).filter(
-    (d: unknown) => d !== name,
-  );
-  await atomicWrite(folderFile, JSON.stringify(folder, null, 2) + "\n");
+  await updateFolderConfig(chapterAbs, (folder) => {
+    folder.deletedDays = (Array.isArray(folder.deletedDays) ? folder.deletedDays : []).filter(
+      (d: unknown) => d !== name,
+    );
+  });
 }
 
 interface LoadedTemplate {
@@ -2086,6 +2125,27 @@ async function readSettingsDefaultTemplate(root: string): Promise<string | undef
   }
 }
 
+/** How long a folder must have sat unchanged before this server treats it as abandoned. */
+const ADOPT_QUIET_MS = 5 * 60_000;
+
+/**
+ * Whether nothing in `dir` (two levels) has changed on this Mac for `quietMs`, and nothing is
+ * still an iCloud placeholder. `ctime` is when a file landed here; iCloud keeps the other
+ * device's `mtime`.
+ */
+async function isQuiet(dir: string, quietMs: number, depth = 1): Promise<boolean> {
+  if (quietMs <= 0) return true;
+  const cutoff = Date.now() - quietMs;
+  if ((await fs.stat(dir)).ctimeMs > cutoff) return false;
+  for (const e of await fs.readdir(dir, { withFileTypes: true })) {
+    if (e.name.startsWith(".") && e.name.endsWith(".icloud")) return false;
+    const p = path.join(dir, e.name);
+    if ((await fs.lstat(p)).ctimeMs > cutoff) return false;
+    if (e.isDirectory() && depth > 0 && !(await isQuiet(p, quietMs, depth - 1))) return false;
+  }
+  return true;
+}
+
 /**
  * Create a new shared page, writing manifest + layers + media/ and appending the
  * new folder to the chapter's .folder.json order. Template resolution: an explicit
@@ -2108,7 +2168,9 @@ export async function createPage(
     template?: string;
     clearDeleted?: boolean;
   },
+  deps: { quietMs?: number } = {},
 ): Promise<CreateResult> {
+  const quietMs = deps.quietMs ?? ADOPT_QUIET_MS;
   if (/[/\\]/.test(opts.name) || opts.name.trim() === "") {
     throw new Error(
       `Page name "${opts.name}" must be a single non-empty folder name (no slashes).`,
@@ -2136,8 +2198,25 @@ export async function createPage(
     if (!destStat.isDirectory() || local || cloudOnly) {
       throw new Error(`Page folder "${newRel}" already exists.`);
     }
+    if (!(await isQuiet(newAbs, quietMs))) {
+      throw new Error(
+        `"${newRel}" has no manifest.json and changed in the last few minutes or is still ` +
+          `downloading, so it may still be syncing from another device. Nothing was written. Try again later.`,
+      );
+    }
     adopting = true;
   }
+
+  // Unreadable is not absent: without this file neither the deleted days nor the chapter's
+  // settings are known, so refuse before creating anything. Likewise a chapter folder that
+  // just appeared without one is probably still arriving, and must not be given a new one.
+  // A garbled one hides the deleted days just as well, so it refuses too.
+  const configFile = path.join(chapterAbs, ".folder.json");
+  const configText = await readOrAbsent(configFile);
+  if (configText !== null) parseConfig(configFile, configText);
+  const hadConfig = configText !== null;
+  const configMayBeArriving =
+    !hadConfig && (await isDir(chapterAbs)) && !(await isQuiet(chapterAbs, quietMs));
 
   // The chapter's declared default template (FORMAT.md §4) fills in when the caller
   // doesn't pass one — a calendar chapter's day pages come out right by default.
@@ -2268,17 +2347,11 @@ export async function createPage(
   // page. Merge into an existing config; never clobber keys we don't own.
   const warnings: string[] = [];
   try {
-    const folderFile = path.join(chapterAbs, ".folder.json");
-    // Only a config that genuinely isn't there may be started fresh: one that is still in
-    // iCloud, or unreadable, holds settings this write would erase.
-    if (await isFile(path.join(chapterAbs, "..folder.json.icloud"))) {
-      throw new Error("it hasn't downloaded from iCloud yet");
+    if (configMayBeArriving) {
+      throw new Error("the chapter folder is new and its settings may still be syncing");
     }
-    const existing = await fs.readFile(folderFile, "utf8").catch((e: any) => {
-      if (e?.code === "ENOENT") return null;
-      throw e;
-    });
-    const folder = existing ? (JSON.parse(existing) as any) : {};
+    await updateFolderConfig(chapterAbs, (folder) => {
+    const existing = Object.keys(folder).length > 0;
     // A chapter named like a calendar month (`YYYY-MM`) IS a month chapter only if its
     // config carries `year` + `month` — month-ness is metadata, never the folder name
     // (app FORMAT.md §4, onionskin#215 / #43). When this server mints such a chapter
@@ -2314,7 +2387,7 @@ export async function createPage(
       }
       folder.order.splice(at, 0, opts.name);
     }
-    await atomicWrite(folderFile, JSON.stringify(folder, null, 2) + "\n");
+    });
   } catch (e: any) {
     warnings.push(
       `Page created, but the chapter's .folder.json could not be updated ` +

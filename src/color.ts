@@ -364,6 +364,20 @@ function seasonalHue(month: number): number {
   return 22; // autumn — rust
 }
 
+type FixedHueHarmony = "warm" | "cool" | "seasonal";
+
+/** Harmonies the app paints from a set hue, so the template's colours don't matter. */
+export function usesFixedHue(harmony: Harmony): harmony is FixedHueHarmony {
+  return harmony === "warm" || harmony === "cool" || harmony === "seasonal";
+}
+
+/** The app's `UnderlayThemeResolver.themedHue` (UnderlayTheme.swift). Change both or neither. */
+function fixedHue(harmony: FixedHueHarmony, month: number): number {
+  if (harmony === "warm") return 22; // coral
+  if (harmony === "cool") return 205; // sky
+  return seasonalHue(month);
+}
+
 /** The app's `mutedText` rule (#170): warm yellows read as clay or olive, never mustard gold. */
 function muteGoldBand(c: Hsl): Hsl {
   const h = ((c.h % 360) + 360) % 360;
@@ -378,8 +392,8 @@ function muteGoldBand(c: Hsl): Hsl {
  * Strategy:
  *  - **match** — use the template's own swatches directly.
  *  - **complement** — the dominant hue's complement (+180°) plus two analogous accents.
- *  - **warm** / **cool** — bias every hue toward amber (~35°) / indigo (~215°).
- *  - **seasonal** — the season's own hue, as in the app; the template's colours play no part.
+ *  - **warm** / **cool** / **seasonal** — a fixed hue, the app's (`fixedHue`); the template's
+ *    colours play no part.
  *
  * Text/serif/accent are always floored dark (cream-legible); banners are banded so
  * white pill text reads. The result is deterministic for a given (base, harmony,
@@ -417,14 +431,10 @@ export function derivePalette(
       ];
       break;
     case "warm":
-      family = seed.map((c) => biasHue(c, 35));
-      break;
     case "cool":
-      family = seed.map((c) => biasHue(c, 215));
-      break;
     case "seasonal": {
       // The app's primary / secondary / accent (UnderlayThemeResolver.resolve).
-      const h = seasonalHue(month);
+      const h = fixedHue(harmony, month);
       family = [
         { h, s: 0.5, l: 0.42 },
         { h: h + 30, s: 0.45, l: 0.45 },
@@ -439,8 +449,9 @@ export function derivePalette(
       break;
   }
   // Saturation gets a gentle lift with variety so a "surprising" day reads bolder.
-  // (Not `seasonal`: the app's saturations are fixed.)
-  if (harmony !== "seasonal") {
+  // (Not a fixed hue: the app's saturations are fixed too.)
+  const fixed = usesFixedHue(harmony);
+  if (!fixed) {
     family = family.map((c) => ({ ...c, s: clamp01(c.s * (0.85 + 0.35 * v)) }));
   }
 
@@ -449,8 +460,8 @@ export function derivePalette(
   const banners = family
     .slice(0, bannerCount)
     .map((c) => bandLightness(c, BANNER_L_MIN, BANNER_L_MAX))
-    // The season colours are fixed, so make sure the white label reads on every one of them.
-    .map((c) => hslToHex(harmony === "seasonal" ? floorForContrast(c) : c));
+    // These colours are fixed, so make sure the white label reads on every one of them.
+    .map((c) => hslToHex(fixed ? floorForContrast(c) : c));
 
   const accent = hslToHex(floorForContrast(family[0]));
   const text = hslToHex(floorForContrast({ ...body, s: Math.min(body.s, 0.5) }));
@@ -502,15 +513,4 @@ export function floorTextHex(hex: string): string {
 /** Floor a hex for accents — markers, rules, calendar day numbers — on cream (Rule 1). */
 export function floorAccentHex(hex: string): string {
   return hslToHex(floorForContrast(hexToHsl(hex)));
-}
-
-/** Nudge a hue toward `target` by `amount` (0–1) along the shorter arc. */
-function blendHue(h: number, target: number, amount: number): number {
-  let diff = ((target - h + 540) % 360) - 180; // shortest signed delta
-  return h + diff * amount;
-}
-
-/** Bias a colour toward a warm/cool anchor hue (half-way), nudging saturation up slightly. */
-function biasHue(c: Hsl, anchor: number): Hsl {
-  return { h: blendHue(c.h, anchor, 0.4), s: clamp01(c.s * 1.05 + 0.05), l: c.l };
 }

@@ -140,8 +140,8 @@ overridable per element):
    - **`harmony`** (`match`/`complement`/`warm`/`cool`/`seasonal`) derives the day's palette from
      the template's **own sampled colours** (`read_page`'s `template.palette`); empty → the
      Onionskin sticker palette, with a warning (a per-call `harmony` only: a *chapter* `match`/
-     `complement` falls back to the chapter's own inks, per `FORMAT.md §4`). `seasonal` is the exception: it
-     paints the app's season hue and ignores the template. Derived **text** roles are floored dark so they
+     `complement` falls back to the chapter's own inks, per `FORMAT.md §4`). `warm`, `cool` and `seasonal`
+     are the exceptions: they paint the app's own hue for each and ignore the template. Derived **text** roles are floored dark so they
      read on cream (legibility solved at derivation, not warned per write); banner fills are banded
      so white pill text reads.
    - **`varietyDial`** (0…1) scales banner count + saturation, and picks heading style

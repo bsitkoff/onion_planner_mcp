@@ -1,6 +1,7 @@
 import type { Region } from "./template.js";
 import {
   derivePalette,
+  usesFixedHue,
   deriveAccentPalette,
   derivePaletteFromInks,
   resolvePaletteCharacterInks,
@@ -404,7 +405,7 @@ export function resolveTheme(input?: ThemeInput | string): ResolvedTheme {
     const variety = t.varietyDial ?? 0.6; // the app's default too (#63)
     const month = t.month ?? new Date().getMonth() + 1;
     const base = t.templatePalette ?? [];
-    if (base.length === 0 && harmony !== "seasonal") {
+    if (base.length === 0 && !usesFixedHue(harmony)) {
       warnings.push(
         `theme: no template palette to harmonise to — used the Onionskin sticker palette.`,
       );

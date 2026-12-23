@@ -166,3 +166,32 @@ test('a garbled chapter config refuses a create, and a brand-new folder refuses 
   await assert.rejects(createPage(root, { chapter: 'Bad', name: 'x', template: 'plain' }), /not valid JSON/);
   await assert.rejects(writeChapterTheme(root, 'New', { harmony: 'match' }), /still be syncing/);
 });
+
+test('a merge never drops what this server wrote earlier on a device page', async () => {
+  const root = await library({
+    'Shared/C/p/template.svg': TEMPLATE,
+    'Shared/C/p/manifest.json': '{"size":[1024,1366],"layers":{"ai":{"file":"ai.svg","status":"ready"}}}',
+    'Shared/C/p/ai.svg':
+      '<svg viewBox="0 0 1024 1366"><g data-author="onionskin-device"/></svg>',
+  });
+  const merge = (region: string, text: string) =>
+    writeUnderlay(root, 'Shared/C/p', {
+      // Centred near the top of its box: its local x/y fall inside the header's box.
+      regions: [{ region, lines: [{ text, align: 'center' }] }],
+      status: 'ready',
+      merge: true,
+    });
+  await merge('todo', 'milk');
+  await merge('header', 'Wednesday');
+  const ai = await read(root, 'Shared/C/p/ai.svg');
+  assert.ok(ai.includes('milk') && ai.includes('Wednesday'), ai);
+});
+
+test('a template region, or a transformed group, is only replaced by name', () => {
+  const boxes = new Map([['header', { x: 0, y: 0, width: 900, height: 160 }]]);
+  const device = `<svg viewBox="0 0 1024 1366"><g data-author="onionskin-device"/>
+<g data-region="ainotes"><text x="44" y="20">BY NAME</text></g>
+<g data-region="other" transform="translate(0,900)"><text x="44" y="20">LOCAL</text></g></svg>`;
+  const { svg } = mergeRegions(device, fresh('header', 'h'), SIZE, boxes, new Set(['header', 'ainotes']));
+  assert.ok(svg.includes('BY NAME') && svg.includes('LOCAL'), svg);
+});

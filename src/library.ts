@@ -2,6 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { resolveRoot, sharedDir, bookFolders, chapterRel, resolvePageRel } from "./paths.js";
 import { type AiStatus, type Manifest, readIfExists, atomicWrite } from "./page.js";
+import { parseConfig, readOrAbsent } from "./config.js";
+import { withPageLock } from "./lock.js";
 
 /**
  * The library's `settings.json → underlayVoice` (the app's `FORMAT.md §4` contract) —
@@ -64,30 +66,20 @@ export async function readUnderlayHabits(root: string): Promise<string[] | null>
  * contract says it is MCP read/writable). Read-modify-write: every other key is preserved
  * byte-for-meaning; an absent file is created with just this key. Refuses to clobber a
  * garbled file (the app rewrites settings wholesale and an unparseable one would be lost
- * either way — but not by us). An empty list removes the key (= no habits block).
+ * either way — but not by us), or one that can't be read. An empty list removes the key (= no habits block).
  */
 export async function writeUnderlayHabits(root: string, habits: string[]): Promise<string[]> {
   const file = path.join(root, "settings.json");
-  const raw = await readIfExists(file);
-  let settings: Record<string, unknown> = {};
-  if (raw) {
-    try {
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        throw new Error("not an object");
-      }
-      settings = parsed;
-    } catch {
-      throw new Error(
-        `settings.json at ${file} is not valid JSON — refusing to overwrite it. Fix or remove ` +
-          `the file (the app re-creates a default one) and retry.`,
-      );
-    }
-  }
   const names = habits.map((h) => h.trim()).filter((h) => h !== "");
-  if (names.length > 0) settings.underlayHabits = names;
-  else delete settings.underlayHabits;
-  await atomicWrite(file, JSON.stringify(settings, null, 2) + "\n");
+  await withPageLock(root, async () => {
+    const settings = parseConfig(file, await readOrAbsent(file));
+    const before = JSON.stringify(settings);
+    if (names.length > 0) settings.underlayHabits = names;
+    else delete settings.underlayHabits;
+    if (JSON.stringify(settings) !== before) {
+      await atomicWrite(file, JSON.stringify(settings, null, 2) + "\n");
+    }
+  });
   return names;
 }
 

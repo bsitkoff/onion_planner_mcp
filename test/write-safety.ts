@@ -1,0 +1,142 @@
+// Regressions for #79–#82: never rewrite a config that couldn't be read or didn't change,
+// keep the on-device composer's content through a merge, and leave syncing folders alone.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { writeUnderlayHabits } from '../src/library.js';
+import { createPage, writeChapterTheme, writeUnderlay } from '../src/page.js';
+import { mergeRegions } from '../src/svg.js';
+
+const TEMPLATE = `<svg viewBox="0 0 1024 1366" xmlns="http://www.w3.org/2000/svg">
+<g id="region-header" data-region="header" transform="translate(40,20)"><rect width="900" height="160"/></g>
+<g id="region-todo" data-region="todo" transform="translate(40,300)"><rect width="400" height="300"/></g>
+</svg>`;
+
+async function library(files: Record<string, string>): Promise<string> {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'onion-safety-'));
+  for (const [rel, text] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(root, rel)), { recursive: true });
+    await fs.writeFile(path.join(root, rel), text);
+  }
+  return root;
+}
+const read = (root: string, rel: string) => fs.readFile(path.join(root, rel), 'utf8');
+
+// --- #79: unreadable is not absent
+
+test('a theme change refuses a config that is only an iCloud stub', async () => {
+  const root = await library({ 'Shared/C/..folder.json.icloud': 'stub' });
+  await assert.rejects(writeChapterTheme(root, 'C', { harmony: 'match' }), /downloaded/);
+  await assert.rejects(read(root, 'Shared/C/.folder.json'), /ENOENT/);
+});
+
+test('a theme change refuses a config it cannot read', async () => {
+  const root = await library({ 'Shared/C/x': '' });
+  await fs.mkdir(path.join(root, 'Shared/C/.folder.json')); // reading a directory fails
+  await assert.rejects(writeChapterTheme(root, 'C', { harmony: 'match' }), /unreadable/);
+});
+
+test('habits refuse a settings file that is stubbed, unreadable or empty', async () => {
+  const stubbed = await library({ '.settings.json.icloud': 'stub' });
+  await assert.rejects(writeUnderlayHabits(stubbed, ['water']), /downloaded/);
+  await assert.rejects(read(stubbed, 'settings.json'), /ENOENT/);
+  const empty = await library({ 'settings.json': '' });
+  await assert.rejects(writeUnderlayHabits(empty, ['water']), /not valid JSON/);
+  assert.equal(await read(empty, 'settings.json'), '');
+});
+
+// --- #82: no rewrite when nothing changes
+
+test('an unchanged theme or habit list leaves the file byte for byte', async () => {
+  const folder = '{"theme":{"harmony":"match"},  "order":[]}';
+  const settings = '{"underlayHabits":["water"],  "x":1}';
+  const root = await library({ 'Shared/C/.folder.json': folder, 'settings.json': settings });
+  await writeChapterTheme(root, 'C', { harmony: 'match' });
+  await writeUnderlayHabits(root, ['water']);
+  assert.equal(await read(root, 'Shared/C/.folder.json'), folder);
+  assert.equal(await read(root, 'settings.json'), settings);
+});
+
+// --- #80: merge keeps what the on-device composer wrote
+
+const DEVICE = `<svg viewBox="0 0 1024 1366" xmlns="http://www.w3.org/2000/svg">
+<g data-author="onionskin-device"/>
+<g data-region="header"><image href="media/ai/onionskin-banner.png" x="0" y="0" width="9" height="9"/></g>
+<text x="42" y="150">Wednesday, December 23</text>
+<g data-region="header"><text x="44" y="170">STORY</text></g>
+<image data-region="notes" href="media/ai/onionskin-art.png" x="600" y="900" width="9" height="9"/>
+<text x="42" y="900">keep > me</text>
+<g data-region="todo"><g><text x="44" y="320">old</text></g></g>
+</svg>`;
+const SIZE: [number, number] = [1024, 1366];
+const fresh = (region: string, word: string) =>
+  `<svg viewBox="0 0 1024 1366"><g data-region="${region}"><text>${word}</text></g></svg>`;
+
+test('merging one region keeps every other node, and drops the device marker', () => {
+  const { svg, replaced } = mergeRegions(DEVICE, fresh('todo', 'new'), SIZE);
+  for (const kept of ['onionskin-banner.png', 'Wednesday', 'STORY', 'onionskin-art.png', 'keep > me', '>new<']) {
+    assert.ok(svg.includes(kept), kept);
+  }
+  assert.ok(!svg.includes('>old<'));
+  assert.ok(!svg.includes('onionskin-device'), 'an MCP write must read as external to the app');
+  assert.deepEqual(replaced, []);
+});
+
+test('replacing a region takes all its nodes and its unnamed date text, and says a picture went', () => {
+  const boxes = new Map([['header', { x: 40, y: 20, width: 900, height: 160 }]]);
+  const { svg, replaced } = mergeRegions(DEVICE, fresh('header', 'mine'), SIZE, boxes);
+  for (const gone of ['onionskin-banner.png', 'Wednesday', 'STORY']) assert.ok(!svg.includes(gone), gone);
+  assert.ok(svg.includes('>mine<') && svg.includes('keep > me'));
+  assert.equal(replaced.length, 1);
+});
+
+test('a raw ai.svg with no regions is still replaced, and a malformed one refuses', () => {
+  const raw = mergeRegions('<svg viewBox="0 0 1 1"><text>raw</text></svg>', fresh('todo', 'new'), SIZE);
+  assert.ok(raw.discardedExisting && !raw.svg.includes('raw'));
+  assert.throws(() => mergeRegions('<svg><g data-region="a"><text></svg>', fresh('todo', 'n'), SIZE), /malformed/);
+});
+
+test('a merge write on a device page keeps its picture files', async () => {
+  const root = await library({
+    'Shared/C/p/template.svg': TEMPLATE,
+    'Shared/C/p/manifest.json': '{"size":[1024,1366],"layers":{"ai":{"file":"ai.svg","status":"ready"}}}',
+    'Shared/C/p/ai.svg': DEVICE,
+    'Shared/C/p/media/ai/onionskin-banner.png': 'a',
+    'Shared/C/p/media/ai/onionskin-art.png': 'b',
+  });
+  await writeUnderlay(root, 'Shared/C/p', {
+    regions: [{ region: 'todo', lines: [{ text: 'milk' }] }],
+    status: 'ready',
+    merge: true,
+  });
+  assert.deepEqual((await fs.readdir(path.join(root, 'Shared/C/p/media/ai'))).sort(), [
+    'onionskin-art.png',
+    'onionskin-banner.png',
+  ]);
+});
+
+// --- #81: folders that may still be arriving
+
+const plain = { 'Templates/plain/template.svg': TEMPLATE };
+
+test('a page folder that just changed is not completed', async () => {
+  const root = await library({ ...plain, 'Shared/Day/p/ink.svg': '<svg/>' });
+  await assert.rejects(createPage(root, { chapter: 'Day', name: 'p', template: 'plain' }), /still\s+be syncing/);
+  await assert.rejects(read(root, 'Shared/Day/p/manifest.json'), /ENOENT/);
+});
+
+test('a chapter folder that just appeared is not given a config', async () => {
+  const root = await library({ ...plain, 'Shared/Arriving/other': '' });
+  const r = await createPage(root, { chapter: 'Arriving', name: 'one', template: 'plain' });
+  assert.match((r.warnings ?? []).join(), /still be syncing/);
+  await assert.rejects(read(root, 'Shared/Arriving/.folder.json'), /ENOENT/);
+});
+
+test('a second page in a chapter this server made is ordinary', async () => {
+  const root = await library(plain);
+  await createPage(root, { chapter: 'New', name: 'one', template: 'plain' });
+  await createPage(root, { chapter: 'New', name: 'two', template: 'plain' });
+  assert.deepEqual(JSON.parse(await read(root, 'Shared/New/.folder.json')).order, ['one', 'two']);
+});

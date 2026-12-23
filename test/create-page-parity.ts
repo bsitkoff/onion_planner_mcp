@@ -105,16 +105,16 @@ test('an existing chapter never gains a permission it did not have', async () =>
   const root = await library({ 'Shared/Old/.folder.json': '{"title":"Old","order":[]}' });
   await fs.mkdir(path.join(root, 'Shared/Bare'), { recursive: true }); // folder, no config
   for (const c of ['Old', 'Bare']) {
-    await createPage(root, { chapter: c, name: 'one', template: 'plain' });
+    await createPage(root, { chapter: c, name: 'one', template: 'plain' }, { quietMs: 0 });
     assert.equal((await json(root, `Shared/${c}/.folder.json`)).permissions, undefined, c);
   }
 });
 
-test('a chapter config still in iCloud is left alone, with a warning', async () => {
+test('a chapter config still in iCloud refuses the create', async () => {
   const root = await library({ 'Shared/Cloud/..folder.json.icloud': 'stub' });
-  const r = await createPage(root, { chapter: 'Cloud', name: 'one', template: 'plain' });
-  assert.match((r.warnings ?? []).join(), /could not be updated/);
+  await assert.rejects(createPage(root, { chapter: 'Cloud', name: 'one', template: 'plain' }), /downloaded/);
   await assert.rejects(text(root, 'Shared/Cloud/.folder.json'));
+  await assert.rejects(text(root, 'Shared/Cloud/one/manifest.json'));
 });
 
 // --- completing an interrupted page must keep what already arrived
@@ -125,7 +125,7 @@ test('completing a half-arrived page keeps its handwriting, stickers and underla
     'Shared/Day/p/stickers.svg': '<svg>my sticker</svg>',
     'Shared/Day/p/ai.svg': '<svg>my underlay</svg>',
   });
-  const r = await createPage(root, { chapter: 'Day', name: 'p', template: 'plain' });
+  const r = await createPage(root, { chapter: 'Day', name: 'p', template: 'plain' }, { quietMs: 0 });
   assert.equal(r.completed, true);
   assert.equal(await text(root, 'Shared/Day/p/ink.svg'), '<svg>my handwriting</svg>');
   assert.equal(await text(root, 'Shared/Day/p/stickers.svg'), '<svg>my sticker</svg>');
@@ -135,7 +135,7 @@ test('completing a half-arrived page keeps its handwriting, stickers and underla
 
 test('completing a page never writes over a layer still in iCloud', async () => {
   const root = await library({ 'Shared/Day/p/.ink.svg.icloud': 'stub' });
-  await createPage(root, { chapter: 'Day', name: 'p', template: 'plain' });
+  await createPage(root, { chapter: 'Day', name: 'p', template: 'plain' }, { quietMs: 0 });
   await assert.rejects(text(root, 'Shared/Day/p/ink.svg'), /ENOENT/);
   assert.equal((await json(root, 'Shared/Day/p/manifest.json')).layers.ai.status, 'empty');
 });

@@ -2641,16 +2641,20 @@ export interface Box {
 
 /** The marker the app's on-device composer stamps on a file it wrote. */
 const DEVICE_MARKER_RE = /\sdata-author\s*=\s*["']onionskin-device["']/;
+/** What a merge leaves instead: the app ignores it, a later merge still knows the origin. */
+const MERGED_MARKER = '<g data-author="onionskin-device-merged"/>';
+const MERGED_MARKER_RE = /\sdata-author\s*=\s*["']onionskin-device-merged["']/;
 
 /**
  * Patch the regions in `composed` into `existingSvg`, keeping every other top-level node as
  * it was, in place. A region is every node carrying its `data-region`: the app's composer
  * writes bare `<image data-region>` nodes and more than one group per region.
  *
- * The app's device-author marker is not carried over: a file without it is what tells the
- * app an external author wrote here, so it doesn't overwrite this merge. The composer also
- * writes some text with no region name (the date heading); when its anchor is inside a
- * replaced region's box (`boxes`), it is part of what is being replaced.
+ * The app's device-author marker is swapped for one it doesn't match: that is what tells the
+ * app an external author wrote here, so it doesn't overwrite this merge. The composer tags
+ * nodes by role, not always by template region (`affirmation` inside `ainotes`), and leaves
+ * some unnamed (the date heading, a month's cells). On such a file, a node anchored inside a
+ * replaced region's box (`boxes`), and not inside a box of its own, is being replaced too.
  */
 export function mergeRegions(
   existingSvg: string | null,
@@ -2661,7 +2665,9 @@ export function mergeRegions(
   const [w, h] = size;
   const existing = topLevelNodes(existingSvg ?? "");
   const fresh = topLevelNodes(composed);
-  const deviceAuthored = existing.some((n) => DEVICE_MARKER_RE.test(n.open));
+  const deviceAuthored = existing.some(
+    (n) => DEVICE_MARKER_RE.test(n.open) || MERGED_MARKER_RE.test(n.open),
+  );
 
   const byName = new Map<string, string[]>();
   for (const n of fresh) {
@@ -2674,6 +2680,7 @@ export function mergeRegions(
   const kept = discardedExisting ? [] : existing;
 
   const parts = [`<svg viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg">`];
+  if (deviceAuthored) parts.push("  " + MERGED_MARKER);
   const placed = new Set<string>();
   const lostPicture = new Set<string>();
   const place = (name: string) => {
@@ -2682,7 +2689,7 @@ export function mergeRegions(
     for (const text of byName.get(name)!) parts.push("  " + text);
   };
   for (const n of kept) {
-    if (DEVICE_MARKER_RE.test(n.open)) continue;
+    if (DEVICE_MARKER_RE.test(n.open) || MERGED_MARKER_RE.test(n.open)) continue;
     if (n.region !== null && byName.has(n.region)) {
       if (/<image\b/.test(n.text) && !byName.get(n.region)!.some((t) => /<image\b/.test(t))) {
         lostPicture.add(n.region);
@@ -2690,7 +2697,10 @@ export function mergeRegions(
       place(n.region);
       continue;
     }
-    if (n.region === null && deviceAuthored && insideAny(n.open, byName.keys(), boxes)) continue;
+    if (deviceAuthored && replacedByBox(n, byName.keys(), boxes)) {
+      if (/<image\b/.test(n.text)) lostPicture.add(n.region ?? "unnamed");
+      continue;
+    }
     parts.push("  " + n.text);
   }
   for (const name of byName.keys()) place(name);
@@ -2706,15 +2716,25 @@ export function mergeRegions(
   };
 }
 
-/** Whether a `<text x y>` node is anchored inside one of the named regions' boxes. */
-function insideAny(open: string, names: Iterable<string>, boxes: Map<string, Box>): boolean {
-  if (!/^<text\b/.test(open)) return false;
-  const x = Number(/\sx="([^"]*)"/.exec(open)?.[1]);
-  const y = Number(/\sy="([^"]*)"/.exec(open)?.[1]);
-  for (const name of names) {
-    const b = boxes.get(name);
-    if (b && x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height) return true;
+/** Where a node starts: the first element in it that states a position. */
+function anchorOf(text: string): [number, number] | null {
+  for (const [tag] of text.matchAll(/<(?:[^<>"']|"[^"]*"|'[^']*')*>/g)) {
+    const at = (names: string) => new RegExp(`\\s(?:${names})="([^"]*)"`).exec(tag)?.[1];
+    const x = at("x|cx|x1");
+    const y = at("y|cy|y1");
+    if (x !== undefined && y !== undefined) return [Number(x), Number(y)];
   }
+  return null;
+}
+
+/** Whether a device node sits in a region being replaced rather than in one of its own. */
+function replacedByBox(n: SvgNode, names: Iterable<string>, boxes: Map<string, Box>): boolean {
+  const at = anchorOf(n.text);
+  if (!at) return false;
+  const holds = (b: Box | undefined) =>
+    !!b && at[0] >= b.x && at[0] <= b.x + b.width && at[1] >= b.y && at[1] <= b.y + b.height;
+  if (n.region !== null && holds(boxes.get(n.region))) return false;
+  for (const name of names) if (holds(boxes.get(name))) return true;
   return false;
 }
 

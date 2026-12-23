@@ -80,7 +80,7 @@ test('merging one region keeps every other node, and drops the device marker', (
     assert.ok(svg.includes(kept), kept);
   }
   assert.ok(!svg.includes('>old<'));
-  assert.ok(!svg.includes('onionskin-device'), 'an MCP write must read as external to the app');
+  assert.ok(!svg.includes('data-author="onionskin-device"'), 'an MCP write must read as external to the app');
   assert.deepEqual(replaced, []);
 });
 
@@ -139,4 +139,30 @@ test('a second page in a chapter this server made is ordinary', async () => {
   await createPage(root, { chapter: 'New', name: 'one', template: 'plain' });
   await createPage(root, { chapter: 'New', name: 'two', template: 'plain' });
   assert.deepEqual(JSON.parse(await read(root, 'Shared/New/.folder.json')).order, ['one', 'two']);
+});
+
+// --- cases from review
+
+test('a second merge still replaces the date heading and role-named nodes', () => {
+  const boxes = new Map([
+    ['header', { x: 40, y: 20, width: 900, height: 160 }],
+    ['ainotes', { x: 40, y: 700, width: 400, height: 200 }],
+  ]);
+  const device = `<svg viewBox="0 0 1024 1366"><g data-author="onionskin-device"/>
+<text x="42" y="150">Wednesday</text>
+<g data-region="affirmation"><text x="44" y="720">DEVICE NOTE</text></g>
+<image data-region="notes" href="media/ai/onionskin-art.png" x="60" y="800"/>
+<circle cx="50" cy="160" r="2"/></svg>`;
+  const once = mergeRegions(device, fresh('todo', 'a'), SIZE, boxes).svg;
+  const twice = mergeRegions(once, fresh('header', 'b'), SIZE, boxes).svg;
+  assert.ok(!twice.includes('Wednesday') && !twice.includes('<circle'));
+  assert.ok(twice.includes('DEVICE NOTE'));
+  const third = mergeRegions(twice, fresh('ainotes', 'c'), SIZE, boxes).svg;
+  assert.ok(!third.includes('DEVICE NOTE') && !third.includes('onionskin-art'));
+});
+
+test('a garbled chapter config refuses a create, and a brand-new folder refuses a theme', async () => {
+  const root = await library({ ...plain, 'Shared/Bad/.folder.json': '{"deletedDays":["x"', 'Shared/New/o': '' });
+  await assert.rejects(createPage(root, { chapter: 'Bad', name: 'x', template: 'plain' }), /not valid JSON/);
+  await assert.rejects(writeChapterTheme(root, 'New', { harmony: 'match' }), /still be syncing/);
 });

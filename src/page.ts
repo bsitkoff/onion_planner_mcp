@@ -182,12 +182,20 @@ export async function writeChapterTheme(
   root: string,
   chapter: string,
   theme: ChapterTheme,
+  deps: { quietMs?: number } = {},
 ): Promise<{ chapter: string; theme: ChapterTheme }> {
   const chapterRel = requireChapterRel(root, chapter);
   const chapterAbs = resolvePageRel(root, chapterRel);
   const stat = await fs.stat(chapterAbs).catch(() => null);
   if (!stat || !stat.isDirectory()) {
     throw new Error(`Chapter "${chapterRel}" does not exist.`);
+  }
+  const hasConfig = (await readOrAbsent(path.join(chapterAbs, ".folder.json"))) !== null;
+  if (!hasConfig && !(await isQuiet(chapterAbs, deps.quietMs ?? ADOPT_QUIET_MS))) {
+    throw new Error(
+      `Chapter "${chapterRel}" has no settings file and changed in the last few minutes, so it ` +
+        `may still be syncing. Nothing was written. Try again later.`,
+    );
   }
   const merged = await updateFolderConfig(chapterAbs, (folder) => {
     const prev =
@@ -2192,8 +2200,8 @@ export async function createPage(
     }
     if (!(await isQuiet(newAbs, quietMs))) {
       throw new Error(
-        `"${newRel}" has no manifest.json and changed in the last few minutes, so it may still ` +
-          `be syncing from another device. Nothing was written. Try again later.`,
+        `"${newRel}" has no manifest.json and changed in the last few minutes or is still ` +
+          `downloading, so it may still be syncing from another device. Nothing was written. Try again later.`,
       );
     }
     adopting = true;
@@ -2202,7 +2210,11 @@ export async function createPage(
   // Unreadable is not absent: without this file neither the deleted days nor the chapter's
   // settings are known, so refuse before creating anything. Likewise a chapter folder that
   // just appeared without one is probably still arriving, and must not be given a new one.
-  const hadConfig = (await readOrAbsent(path.join(chapterAbs, ".folder.json"))) !== null;
+  // A garbled one hides the deleted days just as well, so it refuses too.
+  const configFile = path.join(chapterAbs, ".folder.json");
+  const configText = await readOrAbsent(configFile);
+  if (configText !== null) parseConfig(configFile, configText);
+  const hadConfig = configText !== null;
   const configMayBeArriving =
     !hadConfig && (await isDir(chapterAbs)) && !(await isQuiet(chapterAbs, quietMs));
 

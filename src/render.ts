@@ -13,7 +13,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { XMLValidator } from "fast-xml-parser";
-import { assertInkReadable, readLayerForMerge, type ICloudOps } from "./page.js";
+import type { ICloudOps } from "./icloud.js";
+import { assertInkReadable, readLayerForMerge } from "./page.js";
 
 /** Bottom to top, the order the app composites them. */
 export const PAGE_LAYERS = ["template", "ai", "stickers", "ink"] as const;

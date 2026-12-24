@@ -1579,7 +1579,8 @@ export interface ComposeResult {
  * Returns the SVG plus non-fatal `warnings` (estimated overflow, more lines than
  * ruled rows) so an unattended caller can catch a bad layout before shipping it.
  * `templateName` (the page's `manifest.template`) is advisory — it powers
- * template-specific warnings like the printed-checkbox rule.
+ * template-specific warnings like the printed-checkbox rule. `underneath` is what a merge
+ * leaves on the page, so the warnings judge the page as it will be.
  */
 export function composeAiSvg(
   size: [number, number],
@@ -1587,6 +1588,7 @@ export function composeAiSvg(
   regions: Region[],
   themeInput?: ThemeInput | string,
   templateName?: string,
+  underneath?: Underneath,
 ): ComposeResult {
   const { theme, warnings: themeWarnings } = resolveTheme(themeInput);
   const byName = new Map(regions.map((r) => [r.name, r]));
@@ -1868,10 +1870,17 @@ export function composeAiSvg(
         }
       }
     }
+    // Pictures a merge keeps here are drawn by `mergeRegions`; text still has to avoid them.
+    const keptPictures = underneath?.pictures.get(region.name) ?? [];
+    for (const picture of keptPictures) {
+      const box = pictureBox(picture);
+      if (box) imageRects.push({ ...box, flagged: false });
+    }
+    const hasPicture = imageRects.length > 0 || keptPictures.length > 0;
     // The template prints an art placeholder here and this write fills the region with
     // text but no image — the dashed box ships empty under/next to the copy (#25). Info:
     // an orchestrator that meant "no banner today" can ignore it.
-    if (region.artSlot && imageRects.length === 0 && (input.lines?.length ?? 0) > 0) {
+    if (region.artSlot && !hasPicture && (input.lines?.length ?? 0) > 0) {
       warn(
         "art_slot_unfilled",
         `region "${region.name}": the template prints a ${region.artSlot.width}×${region.artSlot.height} ` +
@@ -2075,7 +2084,7 @@ export function composeAiSvg(
       // Header composition parity (#48): when art fills the header's slot, the date /
       // eyebrow text must clear it — the composer reserves the slot plus 12px.
       const artClearX =
-        region.artSlot && imageRects.length > 0 ? region.artSlot.x - 12 : null;
+        region.artSlot && hasPicture ? region.artSlot.x - 12 : null;
       const lanes = scheduleLanes(lines, effStartHour, rowsPerHour, region.ruledLines.length - 1);
       lines.forEach((line, i) => {
         const size = line.size ?? def.size;
@@ -2576,7 +2585,7 @@ export function composeAiSvg(
       warn(
         "empty_region",
         `region "${region.name}": no svg/lines/calendar/images/label — nothing was ` +
-          `drawn (in merge mode this clears the region).`,
+          `drawn (in merge mode this clears the region${keptPictures.length > 0 ? "'s text and keeps its picture" : ""}).`,
         "warning",
         region.name,
       );
@@ -2590,7 +2599,7 @@ export function composeAiSvg(
   // failed raster, a preservation instinct). Say so in the result, where it reads them.
   const written = new Set(inputs.map((i) => i.region));
   const headerRegion = regions.find((r) => r.name === "header" && r.fill !== "ink");
-  if (headerRegion && !written.has("header")) {
+  if (headerRegion && !written.has("header") && !underneath?.regions.has("header")) {
     warn(
       "header_unwritten",
       `the template's "header" region (${headerRegion.artSlot ? "with a printed art box" : "date band"}) ` +
@@ -2600,7 +2609,8 @@ export function composeAiSvg(
       "header",
     );
   }
-  const anyImage = parts.some((p) => p.includes("<image "));
+  const anyImage =
+    parts.some((p) => p.includes("<image ")) || !!underneath?.pictureElsewhere || !!underneath?.pictures.size;
   const artHome = regions.find((r) => r.artSlot) ?? regions.find((r) => r.name === "accent");
   if (!anyImage && artHome && inputs.length > 1) {
     warn(
@@ -2640,6 +2650,36 @@ export interface Box {
   height: number;
 }
 
+/** What a merge leaves on the page around the regions it rewrites. */
+export interface Underneath {
+  /** Pictures kept inside a rewritten region, by region. */
+  pictures: Map<string, string[]>;
+  /** The regions that aren't rewritten. */
+  regions: Set<string>;
+  /** Whether any of the rest holds a picture. */
+  pictureElsewhere: boolean;
+}
+
+/** What `mergeRegions` will leave of `existingSvg` when `rewritten` regions are replaced. */
+export function whatStays(
+  existingSvg: string | null,
+  rewritten: Set<string>,
+  keepPictures: Set<string>,
+): Underneath {
+  const existing = topLevelNodes(existingSvg ?? "");
+  const rest = isRawDocument(existing) ? [] : existing.filter((n) => n.region === null || !rewritten.has(n.region));
+  const pictures = new Map<string, string[]>();
+  for (const name of keepPictures) {
+    const kept = picturesOf(existing, name);
+    if (kept.length > 0) pictures.set(name, kept);
+  }
+  return {
+    pictures,
+    regions: new Set(rest.flatMap((n) => n.region ?? [])),
+    pictureElsewhere: rest.some((n) => /<image\b/.test(n.text)),
+  };
+}
+
 /** The marker the app's on-device composer stamps on a file it wrote. */
 const DEVICE_MARKER_RE = /\sdata-author\s*=\s*["']onionskin-device["']/;
 /** What a merge leaves instead: the app ignores it, a later merge still knows the origin. */
@@ -2670,9 +2710,7 @@ export function mergeRegions(
   const [w, h] = size;
   const existing = topLevelNodes(existingSvg ?? "");
   const fresh = topLevelNodes(composed);
-  const deviceAuthored = existing.some(
-    (n) => DEVICE_MARKER_RE.test(n.open) || MERGED_MARKER_RE.test(n.open),
-  );
+  const deviceAuthored = isDeviceAuthored(existing);
 
   const byName = new Map<string, string[]>();
   for (const n of fresh) {
@@ -2680,12 +2718,9 @@ export function mergeRegions(
     byName.set(n.region, [...(byName.get(n.region) ?? []), n.text]);
   }
 
-  // A rewrite that says nothing about pictures keeps the ones this server put there. Only a
-  // `transform` group on both sides, so their local coordinates still mean the same place.
-  const moved = (n: SvgNode) => /\stransform\s*=/.test(n.open);
+  // A rewrite that says nothing about pictures keeps the ones this server put there.
   for (const name of keepPictures) {
-    const old = existing.filter((n) => n.region === name && moved(n));
-    const pictures = old.flatMap((n) => n.text.match(IMAGE_RE) ?? []);
+    const pictures = picturesOf(existing, name);
     const next = fresh.find((n) => n.region === name && moved(n));
     if (!next || pictures.length === 0 || next.text.endsWith("/>")) continue;
     const texts = byName.get(name)!;
@@ -2694,8 +2729,7 @@ export function mergeRegions(
     texts[at] = next.open + pictures.join("") + next.text.slice(next.open.length);
   }
 
-  const discardedExisting =
-    !deviceAuthored && existing.length > 0 && existing.every((n) => n.region === null);
+  const discardedExisting = isRawDocument(existing);
   const kept = discardedExisting ? [] : existing;
 
   const parts = [`<svg viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg">`];
@@ -2737,8 +2771,49 @@ export function mergeRegions(
   };
 }
 
-/** A self-closing `<image/>`, the only form this server writes. */
-const IMAGE_RE = /<image\b(?:[^<>"']|"[^"]*"|'[^']*')*\/>/g;
+const isDeviceAuthored = (nodes: SvgNode[]) =>
+  nodes.some((n) => DEVICE_MARKER_RE.test(n.open) || MERGED_MARKER_RE.test(n.open));
+
+/** Content with no region nodes: a prior raw write, which a merge replaces whole. */
+const isRawDocument = (nodes: SvgNode[]) =>
+  nodes.length > 0 && !isDeviceAuthored(nodes) && nodes.every((n) => n.region === null);
+
+/** Whether a node is a `transform` group, so what's in it has region-local coordinates. */
+const moved = (n: SvgNode) => /\stransform\s*=/.test(n.open);
+
+/**
+ * The pictures in a region's `transform` groups, each inside its own copy of the elements
+ * around it, since one of those may move or scale it.
+ */
+function picturesOf(nodes: SvgNode[], region: string): string[] {
+  const out: string[] = [];
+  for (const n of nodes) {
+    if (n.region !== region || !moved(n)) continue;
+    const around: string[] = [];
+    for (const [tag] of n.text.slice(n.open.length).matchAll(TOKEN_RE)) {
+      if (tag.startsWith("<!--") || tag.startsWith("<?") || !tag.startsWith("<")) continue;
+      if (tag.startsWith("</")) {
+        around.pop();
+        continue;
+      }
+      const closed = tag.endsWith("/>");
+      if (/^<image\b/.test(tag)) {
+        const close = around.map((t) => `</${/^<([^\s/>]+)/.exec(t)![1]}>`).reverse();
+        out.push(around.join("") + (closed ? tag : tag.slice(0, -1) + "/>") + close.join(""));
+      }
+      if (!closed) around.push(tag);
+    }
+  }
+  return out;
+}
+
+/** Where a kept picture sits in its region; null when something around it could move it. */
+function pictureBox(picture: string): Bbox | null {
+  if (!picture.startsWith("<image") || /\stransform\s*=/.test(picture)) return null;
+  const at = (name: string) => Number(new RegExp(`\\s${name}\\s*=\\s*["']([^"']*)["']`).exec(picture)?.[1] ?? NaN);
+  const box = { x: at("x"), y: at("y"), w: at("width"), h: at("height") };
+  return Object.values(box).every(Number.isFinite) ? box : null;
+}
 
 /** Where a node starts: the first element in it that states a position. */
 function anchorOf(text: string): [number, number] | null {

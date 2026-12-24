@@ -3,12 +3,13 @@ import path from "node:path";
 import os from "node:os";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { spawn, execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { withPageLock } from "./lock.js";
 import { lookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
 import { XMLValidator } from "fast-xml-parser";
 import { parseConfig, readOrAbsent } from "./config.js";
+import { readSynced, type ICloudOps } from "./icloud.js";
 import { resolvePageRel, requireChapterRel, locationGateRetired } from "./paths.js";
 import {
   parseRegions,
@@ -26,6 +27,8 @@ import { readUnderlayVoice, readUnderlayHabits, listChapters, type UnderlayVoice
 import {
   composeAiSvg,
   mergeRegions,
+  whatStays,
+  type Underneath,
   type Box,
   resolveTheme,
   emptySvg,
@@ -160,10 +163,11 @@ async function readChapterTheme(pageAbs: string): Promise<ChapterTheme | null> {
 async function updateFolderConfig<T>(
   chapterAbs: string,
   mutate: (folder: Record<string, any>) => T,
+  icloud?: ICloudOps,
 ): Promise<T> {
   const folderFile = path.join(chapterAbs, ".folder.json");
   return withPageLock(chapterAbs, async () => {
-    const raw = await readOrAbsent(folderFile);
+    const raw = await readOrAbsent(folderFile, icloud);
     const folder = parseConfig(folderFile, raw);
     const before = JSON.stringify(folder);
     const result = mutate(folder);
@@ -185,7 +189,7 @@ export async function writeChapterTheme(
   root: string,
   chapter: string,
   theme: ChapterTheme,
-  deps: { quietMs?: number } = {},
+  deps: { quietMs?: number; icloud?: ICloudOps } = {},
 ): Promise<{ chapter: string; theme: ChapterTheme }> {
   const chapterRel = requireChapterRel(root, chapter);
   const chapterAbs = resolvePageRel(root, chapterRel);
@@ -193,7 +197,7 @@ export async function writeChapterTheme(
   if (!stat || !stat.isDirectory()) {
     throw new Error(`Chapter "${chapterRel}" does not exist.`);
   }
-  const hasConfig = (await readOrAbsent(path.join(chapterAbs, ".folder.json"))) !== null;
+  const hasConfig = (await readOrAbsent(path.join(chapterAbs, ".folder.json"), deps.icloud)) !== null;
   if (!hasConfig && !(await isQuiet(chapterAbs, deps.quietMs ?? ADOPT_QUIET_MS))) {
     throw new Error(
       `Chapter "${chapterRel}" has no settings file and changed in the last few minutes, so it ` +
@@ -209,7 +213,7 @@ export async function writeChapterTheme(
     }
     folder.theme = next;
     return next;
-  });
+  }, deps.icloud);
   return { chapter: chapterRel, theme: merged };
 }
 
@@ -748,16 +752,6 @@ export interface ResolveImagesDeps {
   knockoutSubjectImpl?: (inputPath: string, outputPath: string) => Promise<void>;
 }
 
-/**
- * Test seam for the iCloud handling in `readLayerForMerge`. Defaults: `isDataless` checks the
- * macOS `SF_DATALESS` file flag (`stat -f %f`), `download` runs `brctl download`, `waitMs` 30s.
- */
-export interface ICloudOps {
-  isDataless?: (absFile: string) => Promise<boolean>;
-  download?: (absFile: string) => Promise<void>;
-  waitMs?: number;
-}
-
 export type WriteUnderlayDeps = ResolveImagesDeps & {
   icloud?: ICloudOps;
   /** How long to wait for another writer to finish with this page. */
@@ -1189,80 +1183,23 @@ async function isDir(abs: string): Promise<boolean> {
   }
 }
 
-/** `SF_DATALESS` (sys/stat.h): the file's bytes live only in iCloud, not on this Mac. */
-const SF_DATALESS = 0x40000000;
-
-function execFileP(cmd: string, args: string[]): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile(cmd, args, { timeout: 15_000 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
-  });
-}
-
-async function defaultIsDataless(absFile: string): Promise<boolean> {
-  if (process.platform !== "darwin") return false;
-  try {
-    const flags = Number((await execFileP("/usr/bin/stat", ["-f", "%f", absFile])).trim());
-    return Number.isFinite(flags) && (flags & SF_DATALESS) !== 0;
-  } catch {
-    return false; // a missing file is ENOENT's job, handled by the caller
-  }
-}
-
-async function defaultDownload(absFile: string): Promise<void> {
-  if (process.platform !== "darwin") return;
-  await execFileP("/usr/bin/brctl", ["download", absFile]).catch(() => {});
-}
-
 /**
- * Read a layer that a `merge` write is about to build on (#60). Unlike `readIfExists`, only a
- * genuine `ENOENT` means "no file": an iCloud-evicted (dataless) file or a `.<name>.icloud`
- * stub is downloaded first (`brctl download`, then polled), and any other read error, or a
- * file that stays cloud-only, throws. Treating either as empty would rewrite the page with
- * only the caller's regions and silently drop the rest.
+ * Read a layer that a `merge` write is about to build on (#60). Unlike `readIfExists`, a file
+ * that is still in iCloud is downloaded first, and one that can't be read throws: treating
+ * either as empty would rewrite the page with only the caller's regions and silently drop
+ * the rest.
  */
 export async function readLayerForMerge(absFile: string, ops: ICloudOps = {}): Promise<string | null> {
-  const isDataless = ops.isDataless ?? defaultIsDataless;
-  const download = ops.download ?? defaultDownload;
-  const waitMs = ops.waitMs ?? 30_000;
-  const name = path.basename(absFile);
-  const stub = path.join(path.dirname(absFile), `.${name}.icloud`);
-  const refuse = (why: string) =>
-    new Error(
-      `merge: ${name} ${why} — refusing to merge, because treating it as empty would drop every ` +
-        `region not named in this call. Retry once iCloud has synced it (open the page folder ` +
-        `in Finder or run \`brctl download\` on it), or write without \`merge\` to replace the whole page.`,
-    );
-
-  const present = async (): Promise<boolean> => {
-    try {
-      await fs.stat(absFile);
-      return true;
-    } catch (e: any) {
-      if (e?.code === "ENOENT") return false;
-      throw refuse(`is unreadable (${e.message})`);
-    }
-  };
-
-  const exists = await present();
-  if (!exists && !(await isFile(stub))) return null; // genuinely no ai.svg yet
-  if (!exists || (await isDataless(absFile))) {
-    await download(absFile);
-    const deadline = Date.now() + waitMs;
-    while (!((await present()) && !(await isDataless(absFile)))) {
-      if (Date.now() >= deadline) {
-        throw refuse(
-          `is in iCloud but not downloaded on this Mac (dataless) and didn't download within ` +
-            `${Math.round(waitMs / 1000)}s`,
-        );
-      }
-      await new Promise((r) => setTimeout(r, Math.min(250, waitMs)));
-    }
-  }
-  try {
-    return await fs.readFile(absFile, "utf8");
-  } catch (e: any) {
-    throw refuse(`is unreadable (${e.message})`);
-  }
+  return readSynced(
+    absFile,
+    (why) =>
+      new Error(
+        `merge: ${path.basename(absFile)} ${why} — refusing to merge, because treating it as empty would drop every ` +
+          `region not named in this call. Retry once iCloud has synced it (open the page folder ` +
+          `in Finder or run \`brctl download\` on it), or write without \`merge\` to replace the whole page.`,
+      ),
+    ops,
+  );
 }
 
 export async function readIfExists(absFile: string): Promise<string | null> {
@@ -1656,6 +1593,7 @@ export async function writeUnderlay(
   let media: FileWrite[] = [];
   const mergeBoxes = new Map<string, Box>();
   const regionNames = new Set<string>();
+  let keepPictures = new Set<string>();
   if (opts.svg !== undefined) {
     if (opts.merge) {
       throw new Error("`merge` is only supported with structured `regions`, not raw `svg`.");
@@ -1691,7 +1629,12 @@ export async function writeUnderlay(
     // Look at the ai.svg a merge builds on FIRST — before any image work — so an unreadable /
     // iCloud-dataless file refuses the whole write instead of dropping regions (#60), and any
     // iCloud download happens before the page is locked. The merge itself reads it again.
-    if (opts.merge) await readLayerForMerge(path.join(abs, "ai.svg"), deps.icloud);
+    let underneath: Underneath | undefined;
+    if (opts.merge) {
+      const existingAi = await readLayerForMerge(path.join(abs, "ai.svg"), deps.icloud);
+      keepPictures = regionsKeepingPictures(opts.regions);
+      underneath = whatStays(existingAi, new Set(opts.regions.map((r) => r.region)), keepPictures);
+    }
     // `habits: true` → the library's `settings.json → underlayHabits` (#50), resolved here
     // so composeAiSvg stays pure. No configured habits is a caller error, not an empty block.
     for (const r of opts.regions) {
@@ -1722,7 +1665,7 @@ export async function writeUnderlay(
       }
     }
     const themeInput = await resolveThemeInput(abs, templateSvg, opts);
-    const composed = composeAiSvg(size, opts.regions, regions, themeInput, manifest.template);
+    const composed = composeAiSvg(size, opts.regions, regions, themeInput, manifest.template, underneath);
     warnings = [...composed.warnings, ...imageResult.warnings];
     warningDetails = [...composed.warningDetails, ...imageResult.warningDetails];
     fresh = composed.svg;
@@ -1742,10 +1685,6 @@ export async function writeUnderlay(
     let svg = fresh;
     if (opts.merge) {
       const existingAi = await readLayerForMerge(path.join(abs, "ai.svg"), deps.icloud);
-      // `images: []` removes a region's picture; leaving `images` out keeps it.
-      const keepPictures = new Set(
-        (opts.regions ?? []).filter((r) => r.images === undefined && !r.svg).map((r) => r.region),
-      );
       const merged = mergeRegions(existingAi, fresh, size, mergeBoxes, regionNames, keepPictures);
       svg = merged.svg;
       for (const message of merged.replaced) {
@@ -1803,6 +1742,15 @@ export async function writeUnderlay(
   };
   // A merge reads, changes and rewrites the page, so nobody else may write it in between (#70).
   return opts.dryRun ? finish() : withPageLock(abs, finish, deps.lockWaitMs);
+}
+
+/**
+ * The regions whose current pictures a merge keeps: `images: []` removes them, leaving `images`
+ * out keeps them. A region given more than once keeps them only if no entry says otherwise.
+ */
+function regionsKeepingPictures(inputs: RegionInput[]): Set<string> {
+  const replaced = new Set(inputs.filter((r) => r.images !== undefined || r.svg).map((r) => r.region));
+  return new Set(inputs.map((r) => r.region).filter((name) => !replaced.has(name)));
 }
 
 /** Flip the ai-layer status without rewriting the SVG. */
@@ -2301,7 +2249,7 @@ export async function createPage(
     template?: string;
     clearDeleted?: boolean;
   },
-  deps: { quietMs?: number } = {},
+  deps: { quietMs?: number; icloud?: ICloudOps } = {},
 ): Promise<CreateResult> {
   const quietMs = deps.quietMs ?? ADOPT_QUIET_MS;
   if (/[/\\]/.test(opts.name) || opts.name.trim() === "") {
@@ -2345,15 +2293,14 @@ export async function createPage(
   // just appeared without one is probably still arriving, and must not be given a new one.
   // A garbled one hides the deleted days just as well, so it refuses too.
   const configFile = path.join(chapterAbs, ".folder.json");
-  const configText = await readOrAbsent(configFile);
-  if (configText !== null) parseConfig(configFile, configText);
+  const configText = await readOrAbsent(configFile, deps.icloud);
+  const folderCfg = configText === null ? null : parseConfig(configFile, configText);
   const hadConfig = configText !== null;
   const configMayBeArriving =
     !hadConfig && (await isDir(chapterAbs)) && !(await isQuiet(chapterAbs, quietMs));
 
   // The chapter's declared default template (FORMAT.md §4) fills in when the caller
   // doesn't pass one — a calendar chapter's day pages come out right by default.
-  const folderCfg = await readFolderConfig(chapterAbs);
   await assertMonthChapterName(root, chapterRel, chapterName, folderCfg, opts.name);
   await checkNotDeleted(chapterAbs, folderCfg, opts.name, opts.clearDeleted);
   const weekdayTemplates =
@@ -2520,7 +2467,7 @@ export async function createPage(
       }
       folder.order.splice(at, 0, opts.name);
     }
-    });
+    }, deps.icloud);
   } catch (e: any) {
     warnings.push(
       `Page created, but the chapter's .folder.json could not be updated ` +

@@ -112,7 +112,7 @@ test('an existing chapter never gains a permission it did not have', async () =>
 
 test('a chapter config still in iCloud refuses the create', async () => {
   const root = await library({ 'Shared/Cloud/..folder.json.icloud': 'stub' });
-  await assert.rejects(createPage(root, { chapter: 'Cloud', name: 'one', template: 'plain' }), /downloaded/);
+  await assert.rejects(createPage(root, { chapter: 'Cloud', name: 'one', template: 'plain' }, { icloud: { waitMs: 20 } }), /downloaded/);
   await assert.rejects(text(root, 'Shared/Cloud/.folder.json'));
   await assert.rejects(text(root, 'Shared/Cloud/one/manifest.json'));
 });

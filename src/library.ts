@@ -3,6 +3,7 @@ import path from "node:path";
 import { resolveRoot, sharedDir, bookFolders, chapterRel, resolvePageRel } from "./paths.js";
 import { type AiStatus, type Manifest, readIfExists, atomicWrite } from "./page.js";
 import { parseConfig, readOrAbsent } from "./config.js";
+import type { ICloudOps } from "./icloud.js";
 import { withPageLock } from "./lock.js";
 
 /**
@@ -68,11 +69,16 @@ export async function readUnderlayHabits(root: string): Promise<string[] | null>
  * garbled file (the app rewrites settings wholesale and an unparseable one would be lost
  * either way — but not by us), or one that can't be read. An empty list removes the key (= no habits block).
  */
-export async function writeUnderlayHabits(root: string, habits: string[]): Promise<string[]> {
+export async function writeUnderlayHabits(
+  root: string,
+  habits: string[],
+  deps: { icloud?: ICloudOps } = {},
+): Promise<string[]> {
   const file = path.join(root, "settings.json");
   const names = habits.map((h) => h.trim()).filter((h) => h !== "");
+  await readOrAbsent(file, deps.icloud); // any download happens before the lock
   await withPageLock(root, async () => {
-    const settings = parseConfig(file, await readOrAbsent(file));
+    const settings = parseConfig(file, await readOrAbsent(file, deps.icloud));
     const before = JSON.stringify(settings);
     if (names.length > 0) settings.underlayHabits = names;
     else delete settings.underlayHabits;

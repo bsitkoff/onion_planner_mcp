@@ -28,7 +28,7 @@ const read = (root: string, rel: string) => fs.readFile(path.join(root, rel), 'u
 
 test('a theme change refuses a config that is only an iCloud stub', async () => {
   const root = await library({ 'Shared/C/..folder.json.icloud': 'stub' });
-  await assert.rejects(writeChapterTheme(root, 'C', { harmony: 'match' }), /downloaded/);
+  await assert.rejects(writeChapterTheme(root, 'C', { harmony: 'match' }, { icloud: { waitMs: 20 } }), /downloaded/);
   await assert.rejects(read(root, 'Shared/C/.folder.json'), /ENOENT/);
 });
 
@@ -40,7 +40,7 @@ test('a theme change refuses a config it cannot read', async () => {
 
 test('habits refuse a settings file that is stubbed, unreadable or empty', async () => {
   const stubbed = await library({ '.settings.json.icloud': 'stub' });
-  await assert.rejects(writeUnderlayHabits(stubbed, ['water']), /downloaded/);
+  await assert.rejects(writeUnderlayHabits(stubbed, ['water'], { icloud: { waitMs: 20 } }), /downloaded/);
   await assert.rejects(read(stubbed, 'settings.json'), /ENOENT/);
   const empty = await library({ 'settings.json': '' });
   await assert.rejects(writeUnderlayHabits(empty, ['water']), /not valid JSON/);
@@ -220,4 +220,151 @@ test('a merge that says nothing about pictures keeps them; an empty list removes
   await merge({ images: [] }, 'done');
   assert.ok(!(await read(root, 'Shared/C/p/ai.svg')).includes('art.png'));
   await assert.rejects(read(root, 'Shared/C/p/media/ai/art.png'), /ENOENT/);
+});
+
+// --- #87: an evicted config is downloaded before anything refuses
+
+/** iCloud that delivers `text` when asked for `rel`, clearing its stub. */
+const delivers = (root: string, rel: string, text: string) => {
+  const asked: string[] = [];
+  const file = path.join(root, rel);
+  return {
+    asked,
+    icloud: {
+      waitMs: 1000,
+      download: async (p: string) => {
+        asked.push(path.relative(root, p));
+        await fs.rm(path.join(path.dirname(file), `.${path.basename(file)}.icloud`));
+        await fs.writeFile(file, text);
+      },
+    },
+  };
+};
+
+test('a stubbed config is downloaded, then changed with its other keys kept', async () => {
+  const root = await library({ 'Shared/C/..folder.json.icloud': 'stub', '.settings.json.icloud': 'stub' });
+  const theme = delivers(root, 'Shared/C/.folder.json', '{"order":["a"],"protected":true}');
+  await writeChapterTheme(root, 'C', { harmony: 'match' }, theme);
+  assert.deepEqual(JSON.parse(await read(root, 'Shared/C/.folder.json')), {
+    order: ['a'],
+    protected: true,
+    theme: { harmony: 'match' },
+  });
+  const habits = delivers(root, 'settings.json', '{"penWidth":3}');
+  await writeUnderlayHabits(root, ['water'], habits);
+  assert.deepEqual(JSON.parse(await read(root, 'settings.json')), { penWidth: 3, underlayHabits: ['water'] });
+  assert.deepEqual([...theme.asked, ...habits.asked], ['Shared/C/.folder.json', 'settings.json']);
+});
+
+test('an evicted config that reads back empty is downloaded, not parsed', async () => {
+  const root = await library({ 'settings.json': '' });
+  let dataless = true;
+  await writeUnderlayHabits(root, ['water'], {
+    icloud: {
+      isDataless: async () => dataless,
+      download: async (p) => { await fs.writeFile(p, '{"penWidth":3}'); dataless = false; },
+      waitMs: 1000,
+    },
+  });
+  assert.equal(JSON.parse(await read(root, 'settings.json')).penWidth, 3);
+});
+
+test('create_page downloads the chapter config and honours its deleted days', async () => {
+  const day = '2026-12-24';
+  const files = { ...plain, 'Shared/C/..folder.json.icloud': 'stub' };
+  const gone = await library(files);
+  await assert.rejects(
+    createPage(gone, { chapter: 'C', name: day, template: 'plain' },
+      delivers(gone, 'Shared/C/.folder.json', `{"order":[],"deletedDays":["${day}"]}`)),
+    /delet/i,
+  );
+  await assert.rejects(read(gone, `Shared/C/${day}/manifest.json`), /ENOENT/);
+  const root = await library(files);
+  const r = await createPage(root, { chapter: 'C', name: 'two', template: 'plain' },
+    delivers(root, 'Shared/C/.folder.json', '{"order":["one"],"protected":true}'));
+  assert.equal(r.warnings, undefined);
+  const config = JSON.parse(await read(root, 'Shared/C/.folder.json'));
+  assert.deepEqual([config.order, config.protected], [['one', 'two'], true]);
+});
+
+// --- #92: pictures kept through a merge
+
+const ART_TEMPLATE = `<svg viewBox="0 0 1024 1366" xmlns="http://www.w3.org/2000/svg">
+<g id="region-header" data-region="header" transform="translate(40,20)"><rect width="900" height="160"/>
+<rect data-region="art-header" data-fill="ai" x="560" y="10" width="330" height="140"/></g>
+<g id="region-todo" data-region="todo" transform="translate(40,300)"><rect width="400" height="300"/></g>
+<g id="region-ainotes" data-region="ainotes" transform="translate(40,700)"><rect width="400" height="300"/></g>
+</svg>`;
+const image = (name: string, at = 'x="560" y="10" width="330" height="140"') =>
+  `<image href="media/ai/${name}" ${at}/>`;
+const artPage = (regions: string) =>
+  library({
+    'Shared/C/p/template.svg': ART_TEMPLATE,
+    'Shared/C/p/manifest.json': '{"size":[1024,1366],"layers":{"ai":{"file":"ai.svg","status":"ready"}}}',
+    'Shared/C/p/ai.svg': `<svg viewBox="0 0 1024 1366">${regions}</svg>`,
+    'Shared/C/p/media/ai/old.png': 'a',
+  });
+const HEADER_ART = `<g data-region="header" transform="translate(40,20)">${image('old.png')}<text>Wed</text></g>`;
+const mergeInto = (root: string, regions: any[]) =>
+  writeUnderlay(root, 'Shared/C/p', { regions, status: 'ready', merge: true });
+const codes = (r: { warningDetails: { code: string }[] }) => r.warningDetails.map((w) => w.code);
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+test('the art warnings see a picture the merge keeps', async () => {
+  const kept = await mergeInto(await artPage(HEADER_ART), [{ region: 'header', lines: [{ text: 'Thursday' }] }]);
+  assert.ok(!codes(kept).includes('art_slot_unfilled'), kept.warnings.join());
+  const removed = await mergeInto(await artPage(HEADER_ART), [
+    { region: 'header', lines: [{ text: 'Thursday' }], images: [] },
+  ]);
+  assert.ok(codes(removed).includes('art_slot_unfilled'));
+  const cleared = await mergeInto(await artPage(HEADER_ART), [{ region: 'header' }]);
+  assert.match(cleared.warnings.join(), /clears the region's text and keeps its picture/);
+});
+
+test('the page warnings see the regions a merge leaves alone', async () => {
+  const two = [{ region: 'todo', lines: [{ text: 'milk' }] }, { region: 'ainotes', lines: [{ text: 'hi' }] }];
+  const dressed = codes(await mergeInto(await artPage(HEADER_ART), two));
+  assert.ok(!dressed.includes('header_unwritten') && !dressed.includes('page_no_art'), dressed.join());
+  const bare = codes(await mergeInto(await artPage(''), two));
+  assert.ok(bare.includes('header_unwritten') && bare.includes('page_no_art'));
+  // A raw page with no regions is replaced whole, so its picture doesn't count.
+  const raw = codes(await mergeInto(await artPage(image('old.png')), two));
+  assert.ok(raw.includes('page_no_art') && raw.includes('merge_discarded_raw_svg'));
+});
+
+test('text over a kept picture is flagged', async () => {
+  const root = await artPage(
+    `<g data-region="todo" transform="translate(40,300)">${image('old.png', 'x="0" y="0" width="400" height="300"')}</g>`,
+  );
+  const r = await mergeInto(root, [{ region: 'todo', lines: [{ text: 'milk' }] }]);
+  assert.ok(codes(r).includes('image_competes_with_text'), r.warnings.join());
+});
+
+test('a region given twice with new art drops the old art, in either order', async () => {
+  const words = { region: 'header', lines: [{ text: 'Thursday' }] };
+  const art = () => ({ region: 'header', images: [{ data: PNG, name: 'new', fit: 'contain' }] });
+  for (const regions of [[words, art()], [art(), words]]) {
+    const root = await artPage(HEADER_ART);
+    await mergeInto(root, regions);
+    const ai = await read(root, 'Shared/C/p/ai.svg');
+    assert.ok(ai.includes('new.png') && ai.includes('Thursday') && !ai.includes('old.png'), ai);
+  }
+  const root = await artPage(HEADER_ART);
+  await mergeInto(root, [words, { region: 'header', lines: [{ text: 'again' }] }]);
+  assert.equal((await read(root, 'Shared/C/p/ai.svg')).match(/old\.png/g)?.length, 1);
+});
+
+test('a picture in a moved group keeps that group through repeated merges', async () => {
+  const nested = `<g transform="translate(9,9)" opacity="0.5"><g transform="scale(.5)">${image('old.png')}</g></g>`;
+  const root = await artPage(
+    `<g data-region="todo" transform="translate(40,300)"><!-- ${image('ghost.png')} -->` +
+      `<g transform="translate(9,9)" opacity="0.5"><text>old</text><g transform="scale(.5)">${image('old.png')}<rect/></g></g>` +
+      `${image('flat.png')}</g>`,
+  );
+  await fs.writeFile(path.join(root, 'Shared/C/p/media/ai/flat.png'), 'b');
+  for (const text of ['milk', 'eggs']) await mergeInto(root, [{ region: 'todo', lines: [{ text }] }]);
+  const ai = await read(root, 'Shared/C/p/ai.svg');
+  assert.ok(ai.includes(nested + image('flat.png')), ai);
+  assert.ok(!ai.includes('ghost.png') && !ai.includes('>old<') && !ai.includes('milk') && ai.includes('eggs'));
+  assert.equal(await read(root, 'Shared/C/p/media/ai/old.png'), 'a');
 });

@@ -1,35 +1,16 @@
 // Read-modify-write for the library's JSON config files (`.folder.json`, `settings.json`).
 // These are shared with the app and synced by iCloud, so a file that can't be read is never
 // the same thing as a file that isn't there.
-import fs from "node:fs/promises";
 import path from "node:path";
+import { readSynced, type ICloudOps } from "./icloud.js";
 
-/**
- * The file's text, or null only when it really doesn't exist: `ENOENT` and no
- * `.<name>.icloud` stub. Anything else (still in iCloud, permissions, I/O) throws, so a
- * caller can't rewrite a file it never saw.
- */
-export async function readOrAbsent(absFile: string): Promise<string | null> {
-  const name = path.basename(absFile);
-  try {
-    return await fs.readFile(absFile, "utf8");
-  } catch (e: any) {
-    if (e?.code !== "ENOENT") {
-      throw new Error(`${name} is unreadable (${e.message}) — nothing was written.`);
-    }
-  }
-  const stub = path.join(path.dirname(absFile), `.${name}.icloud`);
-  const stubbed = await fs.stat(stub).then(
-    () => true,
-    (e: any) => {
-      if (e?.code === "ENOENT") return false;
-      throw e;
-    },
+/** The file's text, downloaded from iCloud first if need be; null only when it doesn't exist. */
+export async function readOrAbsent(absFile: string, icloud?: ICloudOps): Promise<string | null> {
+  return readSynced(
+    absFile,
+    (why) => new Error(`${path.basename(absFile)} ${why} — nothing was written. Try again in a few minutes.`),
+    icloud,
   );
-  if (stubbed) {
-    throw new Error(`${name} hasn't downloaded from iCloud yet — nothing was written. Try again once it syncs.`);
-  }
-  return null;
 }
 
 /** Parse a config file's text as a JSON object; absent is `{}`, anything else garbled throws. */

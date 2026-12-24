@@ -11,7 +11,7 @@ import { DatabaseSync } from "node:sqlite";
  */
 const LOCK_DIR = path.join(os.homedir(), ".cache", "onion-planner-mcp", "locks");
 
-/** Longer than `readLayerForMerge`'s 30s iCloud wait, the slowest thing done under the lock. */
+/** Longer than `readSynced`'s 30s iCloud wait, the slowest thing done under the lock. */
 const LOCK_WAIT_MS = 40_000;
 const POLL_MS = 25;
 const SQLITE_BUSY = 5;

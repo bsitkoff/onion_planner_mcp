@@ -76,6 +76,7 @@ to exercise the MCP transport itself.
 | `src/svg.ts` | Compose `ai.svg` from structured region input (text lines, `calendar` grid, `<image>` placement); `imageDims` header parse; the default (no-theme) underlay palette (a chapter's own resolved ink palette, gold retired); per-region font/size/weight defaults; theme resolution (named presets + adaptive `{harmony,varietyDial,fontPersonality}` param block → `Theme`). |
 | `src/color.ts` | Pure colour helpers (hex↔HSL, hex↔OKLab) + `harmony` palette derivation from the template's sampled colours, with a lightness floor on derived text so it reads on cream. The underlay lift (`liftForUnderlay = 0.14`) steps **OKLCH lightness** (perceptual); `monthlyInks` holds the 12 confirmed per-month palettes. No deps. |
 | `src/render.ts` | `render_page`: copies a page's layers to a temp folder and runs the app repo's `rmexport` on the copy (never on the library). Don't grow an SVG renderer here. The binary and fonts live in gitignored `.renderer/`. |
+| `src/icloud.ts` | `readSynced`: read a file iCloud may have evicted, downloading it first; refuses rather than call it absent. |
 | `src/lock.ts` | `withPageLock`: the per-page, cross-process write lock. |
 | `src/page.ts` | Read a page, **atomic** ai.svg + `media/ai/` image writes (`resolveImages`/`gcOrphanMedia`), manifest status flips, `create_page`. |
 
@@ -159,7 +160,7 @@ Every real write goes through `page.commitAiLayer`: new art, `ai.svg`, then `man
 all staged as temp files before the first rename, with orphaned art deleted only after the
 manifest lands. Don't write any of the three on its own; a refused write must change nothing.
 `.folder.json` and `settings.json` are read through `config.readOrAbsent` (only a truly missing
-file is absent; unreadable or still in iCloud refuses) and rewritten only when something changed,
+file is absent; one still in iCloud is downloaded first, and unreadable or never arriving refuses) and rewritten only when something changed,
 under a lock. `create_page` completes a manifest-less folder only after it has sat unchanged for
 five minutes.
 Page writes from every process on this Mac take turns through `lock.ts:withPageLock` (#70): an OS

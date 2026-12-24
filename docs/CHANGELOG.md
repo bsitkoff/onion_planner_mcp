@@ -7,6 +7,21 @@ roadmap holds only planned feature development (bugs/polish live on the
 
 ---
 
+## Leftovers from the write-safety review — 2026-12-24
+
+`create_page`, `set_chapter_theme` and `set_habits` now ask iCloud for an evicted `.folder.json` or
+`settings.json` and wait up to 30 seconds, as `merge` does, instead of refusing at once
+([#87](https://github.com/bsitkoff/onion_planner_mcp/issues/87)).
+
+A `merge` now judges the page it leaves behind
+([#92](https://github.com/bsitkoff/onion_planner_mcp/issues/92)): `art_slot_unfilled`, `page_no_art`
+and `header_unwritten` stay quiet when the existing page already has that art or header, and new text
+is wrapped around, or warned about, a kept picture. A picture inside a moved or scaled group in a raw
+`svg` region keeps that group. A region listed twice in one call no longer gets its old art back
+beside the new.
+
+---
+
 ## Safer writes — 2026-12-23
 
 A config file that can't be read is no longer treated as missing, and `.folder.json` /

@@ -7,6 +7,20 @@ roadmap holds only planned feature development (bugs/polish live on the
 
 ---
 
+## Which template colors count, closer to the app — 2026-12-28
+
+From #73. For a chapter `match`/`complement`, "does this template have a color?" now looks only where
+the app looks: `fill` and `stroke` on drawn elements, not comments, `<defs>`, `<pattern>` or the root
+`<svg>`. It also reads single-quoted values and 4- and 8-digit hex. No built-in or app fixture
+template changes its yes/no answer. When the template's strongest color is one the app doesn't
+count but others are, `match`/`complement` harmonize to the counted ones. Still different: a
+template's `data-tint-map` is not applied before reading its colors. #73's other points: the pastel
+limits, the `seasonal` month and month chapters shipped 2026-12-22 (below). A chapter `varietyDial`
+without a `harmony` still does nothing here, the rule the app's `design/FORMAT.md` §4 states.
+Tests: `test/theme-parity.ts`.
+
+---
+
 ## Leftovers from the write-safety review — 2026-12-24
 
 `create_page`, `set_chapter_theme` and `set_habits` now ask iCloud for an evicted `.folder.json` or

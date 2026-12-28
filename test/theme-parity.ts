@@ -207,3 +207,47 @@ for (const [harmony, hue] of [['warm', 22], ['cool', 205]] as const) {
     for (const month of [1, 7]) paintsFrom(harmony, month, hue);
   });
 }
+
+// The app looks for color only on the elements it draws (SVGParser.swift), in any quoting and any
+// hex length RGB.parseHex reads. `#5E8C5A` counts wherever it is drawn.
+const template = (body: string, root = '') =>
+  `<svg viewBox="0 0 10 10" xmlns="http://www.w3.org/2000/svg"${root}>${body}</svg>`;
+const drawn = {
+  'a single-quoted fill': template("<rect width='5' height='5' fill='#5E8C5A'/>"),
+  'an 8-digit color': template('<rect width="5" height="5" fill="#5E8C5Aff"/>'),
+  'a 4-digit color': template('<path d="M0 0h5" stroke="#585F"/>'),
+  'a group stroke': template('<g stroke="#5E8C5A"><line x2="5"/></g>'),
+};
+const notDrawn = {
+  'a comment': template('<!-- <rect fill="#5E8C5A"/> -->'),
+  'defs': template('<defs><rect fill="#5E8C5A"/></defs>'),
+  'a pattern': template('<pattern id="p"><circle r="1" fill="#5E8C5A"/></pattern>'),
+  'the root element': template('<rect width="5" height="5"/>', ' fill="#5E8C5A"'),
+  'an element the app drops': template('<linearGradient id="g"><stop stop-color="#000" fill="#5E8C5A"/></linearGradient>'),
+  'a data- attribute': template('<rect width="5" height="5" data-fill="#5E8C5A"/>'),
+};
+for (const [cases, expected] of [[drawn, 'match'], [notDrawn, undefined]] as const) {
+  for (const [name, svg] of Object.entries(cases)) {
+    test(`template color in ${name} ${expected ? 'counts' : 'does not count'}, as in the app (#73)`, async () => {
+      const page = await chapter({ theme: { harmony: 'match' } });
+      assert.equal((await resolveThemeInput(page, svg, {})).harmony, expected);
+    });
+  }
+}
+
+test('template color on a nested <svg> counts: the app reads it as a group (#73)', async () => {
+  const page = await chapter({ theme: { harmony: 'match' } });
+  const svg = template('<svg fill="#5E8C5A"><rect width="1" height="1"/></svg>');
+  assert.equal((await resolveThemeInput(page, svg, {})).harmony, 'match');
+});
+
+// Harmonising to a color the app doesn't count would paint a hue the app never would.
+for (const [name, body] of Object.entries({
+  'a pale pastel': '<rect fill="#F2B8CC"/><rect fill="#5E8C5Aff"/>',
+  'a commented-out color': "<!-- <rect fill=\"#D02060\"/> --><rect fill='#5E8C5A'/>",
+})) {
+  test(`a chapter match paints from the counted color, not ${name} (#73)`, async () => {
+    const page = await chapter({ theme: { harmony: 'match' } });
+    assert.deepEqual((await resolveThemeInput(page, template(body), {})).templatePalette, ['#5e8c5a']);
+  });
+}

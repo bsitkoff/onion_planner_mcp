@@ -239,8 +239,9 @@ export async function resolveThemeInput(
   const monthlyMonth = config.isMonthChapter ? config.month : undefined;
   const accents = templateSvg ? templateAccents(templateSvg) : [];
   const sampled = templateSvg ? inspectTemplate(templateSvg).palette : undefined;
-  // A dim colour can count for the app yet look near-grey to `inspectTemplate`.
-  const templatePalette = sampled?.length ? sampled : accents.length ? accents : sampled;
+  // `match`/`complement` leads with the first colour, so it must be one the app counts. A dim one
+  // can count yet look near-grey to `inspectTemplate`; with none counted, its pastels still serve.
+  const templatePalette = !accents.length || accents.includes(sampled?.[0] ?? "") ? sampled : accents;
   // The month `seasonal` paints, as in the app's `LibraryStore.underlayTarget`: the chapter's,
   // else the page's own date, else (undefined) today's.
   const month = config.month ?? monthOfDayPage(pageAbs);

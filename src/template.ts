@@ -168,19 +168,32 @@ function isNeutral(hex: string): boolean {
   return max - min < 28 || min > 225 || max < 30;
 }
 
+/** The start tags the app's parser draws (SVGParser.swift); quoted values may hold a `>`. */
+const DRAWN_TAG =
+  /<(?:svg|g|rect|line|path|image|circle|ellipse|polyline|polygon|text)(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/g;
+
 /**
  * The template's colours that the app counts when it asks "does this template have a colour of
- * its own?" for `match`/`complement` (#73). Same bounds as `TemplatePalette.dominantHue` in the
- * app's UnderlayTheme.swift: mid-toned only, so a template with just pale pastels has none.
+ * its own?" for `match`/`complement` (#73). Follows `TemplatePalette.dominantHue` in the app's
+ * UnderlayTheme.swift: `fill`/`stroke` on drawn elements only (not comments, `<defs>` or
+ * `<pattern>`), and mid-toned only, so a template with just pale pastels has none.
  * `TemplateInfo.palette` is wider on purpose: it lists pastels too, as colours to work with.
  */
 export function templateAccents(templateSvg: string): string[] {
+  const drawn = templateSvg
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<svg\b(?:[^>"']|"[^"]*"|'[^']*')*>/, "") // the root's own colours aren't drawn
+    .replace(/<(defs|pattern)\b[^>]*?(?:\/>|>[\s\S]*?<\/\1\s*>)/g, "");
   const accents = new Set<string>();
-  for (const m of templateSvg.matchAll(/(?:fill|stroke)\s*=\s*"(#[0-9a-fA-F]{3,6})"/g)) {
-    const hex = normalizeHex(m[1]);
-    if (!hex) continue;
-    const { s, l } = hexToHsl(hex);
-    if (s > 0.2 && l > 0.22 && l < 0.72) accents.add(hex);
+  for (const [tag] of drawn.matchAll(DRAWN_TAG)) {
+    for (const m of tag.matchAll(/\s(?:fill|stroke)\s*=\s*(["'])(#[0-9a-fA-F]+)\s*\1/g)) {
+      // The app also reads 4- and 8-digit colours; the alpha digits don't change the hue.
+      const digits = m[2].length - 1;
+      const hex = normalizeHex(digits === 4 ? m[2].slice(0, 4) : digits === 8 ? m[2].slice(0, 7) : m[2]);
+      if (!hex) continue;
+      const { s, l } = hexToHsl(hex);
+      if (s > 0.2 && l > 0.22 && l < 0.72) accents.add(hex);
+    }
   }
   return [...accents];
 }
